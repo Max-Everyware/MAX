@@ -1,18 +1,21 @@
-/* M.A.X. v2.0 — Free-Tier Gemini REST API Brain (Auto-Model + Thinking-Safe + Diagnostics) */
+/* M.A.X. v2.0 — Fast Global Gemini AI Brain (Live Google Search Grounding + Auto-Fallback) */
 
 (function () {
   'use strict';
 
   const KEY_STORAGE = 'MAX_GEMINI_API_KEY';
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
+  const SEARCH_STORAGE = 'MAX_WEB_SEARCH_ENABLED';
   const MAX_HISTORY_TURNS = 8;
 
   let history = [];
+  let sessionSearchBlocked = false;
+  let sessionThinkingBlocked = false;
 
   const DEFAULT_PERSONAS = {
-    study: 'You are a smart, helpful general-purpose AI assistant and study tutor. Answer any question accurately (general knowledge, places, science, coding, daily life) in clear English with natural light Tenglish if the user speaks Tenglish.',
-    bro: 'You are a sharp, friendly personal AI assistant (like an upgraded Siri). Answer any general question naturally in conversational English or Tenglish. Stay direct, accurate, and concise.',
-    stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic, answering any general or technical question clearly in 1 to 3 punchy sentences.'
+    study: 'You are a smart, helpful general-purpose AI assistant and study tutor. Answer any global or local question accurately (places, colleges, science, history, coding, current affairs, daily life) in clear English with natural light Tenglish when the user speaks Tenglish.',
+    bro: 'You are a sharp, friendly personal AI assistant (like an upgraded Siri). Answer any global or real-world question naturally in conversational English or Tenglish. Stay direct, accurate, and concise.',
+    stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic, answering any general, current, or technical question clearly in 1 to 3 punchy sentences.'
   };
 
   function safeGet(key) {
@@ -32,6 +35,8 @@
     if (!clean) return false;
     try {
       localStorage.setItem(KEY_STORAGE, clean);
+      sessionSearchBlocked = false;
+      sessionThinkingBlocked = false;
     } catch (_) {
       return false;
     }
@@ -55,11 +60,25 @@
     if (!clean) return false;
     try {
       localStorage.setItem(MODEL_STORAGE, clean);
+      sessionSearchBlocked = false;
+      sessionThinkingBlocked = false;
     } catch (_) {
       return false;
     }
     window.MAX_UI?.addAuditLog(`Gemini model updated to ${clean}.`, 'safe');
     return true;
+  }
+
+  function isWebSearchEnabled() {
+    return safeGet(SEARCH_STORAGE) !== 'off';
+  }
+
+  function setWebSearch(enabled) {
+    try {
+      localStorage.setItem(SEARCH_STORAGE, enabled ? 'on' : 'off');
+      if (enabled) sessionSearchBlocked = false;
+    } catch (_) {}
+    window.MAX_UI?.addAuditLog(`Live Google Search grounding ${enabled ? 'ON' : 'OFF'}.`, 'safe');
   }
 
   function clearHistory() {
@@ -71,13 +90,19 @@
     const customPersona = window.MAX_CONFIG?.personas?.[mood];
     const persona = customPersona || DEFAULT_PERSONAS[mood] || DEFAULT_PERSONAS.study;
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
+    const today = new Date().toLocaleDateString('en-IN', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric'
+    });
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X. (Mobile Autonomous eXperience)'}, a general-purpose voice-first AI assistant.`,
-      'Answer any real-world question (locations, colleges, facts, science, coding, advice, daily tasks) directly and accurately. Do NOT bring up tech fests or stalls unless the user explicitly asks about them.',
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X. (Mobile Autonomous eXperience)'}, a general-purpose voice-first AI assistant. Today is ${today}.`,
+      'Answer ANY global or local question directly and accurately (world knowledge, Indian colleges & locations, live news, sports, coding, science, daily help). Use Google Search when up-to-date or specific local facts are needed. Never talk about tech fests or stalls unless explicitly asked.',
       persona,
       ageRule,
-      'VOICE OUTPUT RULE: Reply in plain spoken sentences only. Do NOT use markdown asterisks, hashtags, backticks, or bullet symbols because replies are read aloud by Text-to-Speech. Keep answers crisp and natural (2 to 4 sentences unless detailed explanation is asked).'
+      'VOICE OUTPUT RULE: Reply in plain spoken sentences only. Do NOT use markdown asterisks, hashtags, backticks, links, or bullet symbols because replies are read aloud by Text-to-Speech. Keep answers crisp and natural (2 to 4 sentences unless detailed explanation is requested).'
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -88,10 +113,7 @@
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
       );
-      if (!res.ok) {
-        window.MAX_UI?.addAuditLog(`Model list check failed (HTTP ${res.status}).`, 'warn');
-        return '';
-      }
+      if (!res.ok) return '';
       const data = await res.json();
       const models = Array.isArray(data.models) ? data.models : [];
 
@@ -102,38 +124,51 @@
 
       const flashModels = textModels.filter((id) => /gemini.*flash/i.test(id));
       return (
+        flashModels.find((id) => /flash-lite/i.test(id)) ||
         flashModels.find((id) => id === 'gemini-flash-latest') ||
-        flashModels.find((id) => /flash(?!.*lite)/i.test(id)) ||
         flashModels[0] ||
         textModels.find((id) => /^gemini/i.test(id)) ||
         ''
       );
-    } catch (err) {
-      window.MAX_UI?.addAuditLog(`Model auto-detect error: ${err?.message || 'network'}`, 'warn');
+    } catch (_) {
       return '';
     }
   }
 
-  async function callGenerate(model, apiKey, contents) {
+  async function callGenerate(model, apiKey, contents, opts) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
+
+    const generationConfig = {
+      temperature: 0.7,
+      maxOutputTokens: 1024
+    };
+
+    // LOW thinking level keeps replies fast (avoids 25s timeouts)
+    if (opts.useLowThinking) {
+      generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    }
+
+    const payload = {
+      systemInstruction: {
+        parts: [{ text: buildSystemInstruction() }]
+      },
+      contents,
+      generationConfig
+    };
+
+    // Enable live Google Search grounding for global & real-time facts
+    if (opts.useSearch) {
+      payload.tools = [{ google_search: {} }];
+    }
 
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: buildSystemInstruction() }]
-          },
-          contents,
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 2048
-          }
-        })
+        body: JSON.stringify(payload)
       });
       clearTimeout(timeoutId);
       return res;
@@ -162,16 +197,49 @@
       { role: 'user', parts: [{ text: cleanText }] }
     ];
 
-    try {
-      let res = await callGenerate(model, apiKey, contents);
+    const orbLabel = document.getElementById('orb-label');
+    const prevLabel = orbLabel ? orbLabel.textContent : '';
+    if (orbLabel) orbLabel.textContent = 'SEARCHING CLOUD...';
 
+    try {
+      let useSearch = isWebSearchEnabled() && !sessionSearchBlocked;
+      let useLowThinking = !sessionThinkingBlocked;
+
+      let res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+
+      // If 400/403 happens due to google_search or thinkingConfig on this model/tier, auto-retry cleanly
+      if (res.status === 400 || res.status === 403) {
+        let errMsg = '';
+        try {
+          const j = await res.clone().json();
+          errMsg = String(j?.error?.message || '').toLowerCase();
+        } catch (_) {}
+
+        if (useSearch && (errMsg.includes('search') || errMsg.includes('tool') || errMsg.includes('grounding') || res.status === 403)) {
+          sessionSearchBlocked = true;
+          useSearch = false;
+          window.MAX_UI?.addAuditLog('Web search tool unavailable on this key/model — switching to direct Gemini.', 'warn');
+          res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+        }
+
+        if (res.status === 400 && useLowThinking) {
+          sessionThinkingBlocked = true;
+          useLowThinking = false;
+          res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+        }
+      }
+
+      // If model 404s, auto-detect fastest active Flash model and retry once
       if (res.status === 404) {
         window.MAX_UI?.addAuditLog(`Model "${model}" returned 404 — auto-detecting active model...`, 'warn');
         const detected = await autoDetectModel(apiKey);
         if (detected && detected !== model) {
           model = detected;
           setModel(model);
-          res = await callGenerate(model, apiKey, contents);
+          res = await callGenerate(model, apiKey, contents, {
+            useSearch: isWebSearchEnabled() && !sessionSearchBlocked,
+            useLowThinking: !sessionThinkingBlocked
+          });
         }
       }
 
@@ -208,6 +276,10 @@
         return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
       }
 
+      if (cand?.groundingMetadata?.webSearchQueries?.length) {
+        window.MAX_UI?.addAuditLog(`Live Google Search grounded (${model}).`, 'safe');
+      }
+
       history.push({ role: 'user', parts: [{ text: cleanText }] });
       history.push({ role: 'model', parts: [{ text: reply }] });
       while (history.length > MAX_HISTORY_TURNS * 2) {
@@ -216,9 +288,13 @@
 
       return reply;
     } catch (err) {
-      const msg = err?.name === 'AbortError' ? 'Request timed out (25s)' : `${err?.name || 'Error'}: ${err?.message || 'fetch failed'}`;
+      const msg = err?.name === 'AbortError' ? 'Request timed out (45s)' : `${err?.name || 'Error'}: ${err?.message || 'fetch failed'}`;
       window.MAX_UI?.addAuditLog(`Gemini fetch failed (${msg})`, 'danger');
       return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
+    } finally {
+      if (orbLabel && orbLabel.textContent === 'SEARCHING CLOUD...') {
+        orbLabel.textContent = prevLabel || 'SYSTEM READY';
+      }
     }
   }
 
@@ -228,6 +304,8 @@
     clearApiKey,
     getModel,
     setModel,
+    isWebSearchEnabled,
+    setWebSearch,
     autoDetectModel,
     clearHistory,
     ask
