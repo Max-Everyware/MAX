@@ -1,11 +1,11 @@
-/* M.A.X. v2.0 — Free-Tier Gemini REST API Brain (window.MAX_AI, Zero Hardcoded Keys) */
+/* M.A.X. v2.0 — Free-Tier Gemini REST API Brain (Auto-Model + Thinking-Safe + Diagnostics) */
 
 (function () {
   'use strict';
 
   const KEY_STORAGE = 'MAX_GEMINI_API_KEY';
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
-  const MAX_HISTORY_TURNS = 8; // 8 user + 8 model entries
+  const MAX_HISTORY_TURNS = 8;
 
   let history = [];
 
@@ -47,8 +47,7 @@
   }
 
   function getModel() {
-    // Check Google AI Studio for active Flash model IDs; override anytime via "set model <ID>"
-    return safeGet(MODEL_STORAGE).trim() || window.MAX_CONFIG?.model || 'gemini-2.5-flash';
+    return safeGet(MODEL_STORAGE).trim() || window.MAX_CONFIG?.model || 'gemini-flash-latest';
   }
 
   function setModel(modelName) {
@@ -84,29 +83,41 @@
       .join('\n\n');
   }
 
-  async function ask(userText) {
-    const cleanText = String(userText || '').trim();
-    if (!cleanText) return '';
+  async function autoDetectModel(apiKey) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+      );
+      if (!res.ok) {
+        window.MAX_UI?.addAuditLog(`Model list check failed (HTTP ${res.status}).`, 'warn');
+        return '';
+      }
+      const data = await res.json();
+      const models = Array.isArray(data.models) ? data.models : [];
 
-    if (!navigator.onLine) {
-      return window.MAX_FALLBACK?.getReply(cleanText, 'offline') || 'You are offline.';
+      const textModels = models
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//i, ''))
+        .filter((id) => id && !/(embedding|imagen|veo|tts|audio|live|image|vision|robotics|computer-use)/i.test(id));
+
+      const flashModels = textModels.filter((id) => /gemini.*flash/i.test(id));
+      return (
+        flashModels.find((id) => id === 'gemini-flash-latest') ||
+        flashModels.find((id) => /flash(?!.*lite)/i.test(id)) ||
+        flashModels[0] ||
+        textModels.find((id) => /^gemini/i.test(id)) ||
+        ''
+      );
+    } catch (err) {
+      window.MAX_UI?.addAuditLog(`Model auto-detect error: ${err?.message || 'network'}`, 'warn');
+      return '';
     }
+  }
 
-    const apiKey = safeGet(KEY_STORAGE).trim();
-    if (!apiKey) {
-      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Set your Gemini API key first.';
-    }
-
-    const model = getModel();
+  async function callGenerate(model, apiKey, contents) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const contents = [
-      ...history,
-      { role: 'user', parts: [{ text: cleanText }] }
-    ];
-
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 14000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
       const res = await fetch(endpoint, {
@@ -120,14 +131,52 @@
           contents,
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 420
+            maxOutputTokens: 2048
           }
         })
       });
-
       clearTimeout(timeoutId);
+      return res;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      throw err;
+    }
+  }
+
+  async function ask(userText) {
+    const cleanText = String(userText || '').trim();
+    if (!cleanText) return '';
+
+    if (!navigator.onLine) {
+      return window.MAX_FALLBACK?.getReply(cleanText, 'offline') || 'You are offline.';
+    }
+
+    const apiKey = safeGet(KEY_STORAGE).trim();
+    if (!apiKey) {
+      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Set your Gemini API key first.';
+    }
+
+    let model = getModel();
+    const contents = [
+      ...history,
+      { role: 'user', parts: [{ text: cleanText }] }
+    ];
+
+    try {
+      let res = await callGenerate(model, apiKey, contents);
+
+      if (res.status === 404) {
+        window.MAX_UI?.addAuditLog(`Model "${model}" returned 404 — auto-detecting active model...`, 'warn');
+        const detected = await autoDetectModel(apiKey);
+        if (detected && detected !== model) {
+          model = detected;
+          setModel(model);
+          res = await callGenerate(model, apiKey, contents);
+        }
+      }
 
       if (res.status === 429) {
+        window.MAX_UI?.addAuditLog(`Gemini rate limit (429) on ${model}.`, 'warn');
         return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
       }
       if (res.status === 404) {
@@ -135,16 +184,27 @@
         return window.MAX_FALLBACK?.getReply(cleanText, 'model_not_found');
       }
       if (!res.ok) {
-        window.MAX_UI?.addAuditLog(`Gemini API error HTTP ${res.status}.`, 'warn');
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error?.message) errDetail = `${res.status}: ${errJson.error.message.slice(0, 100)}`;
+        } catch (_) {}
+        window.MAX_UI?.addAuditLog(`Gemini API error (${errDetail})`, 'danger');
         return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
       }
 
       const data = await res.json();
-      const rawReply =
-        data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join(' ') || '';
+      const cand = data?.candidates?.[0];
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const rawReply = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join(' ');
       const reply = rawReply.replace(/[*#_`~]/g, '').replace(/\s+/g, ' ').trim();
 
       if (!reply) {
+        const reason = cand?.finishReason || data?.promptFeedback?.blockReason || 'empty';
+        window.MAX_UI?.addAuditLog(`Gemini returned empty text (reason: ${reason}) on ${model}.`, 'warn');
         return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
       }
 
@@ -155,8 +215,9 @@
       }
 
       return reply;
-    } catch (_) {
-      clearTimeout(timeoutId);
+    } catch (err) {
+      const msg = err?.name === 'AbortError' ? 'Request timed out (25s)' : `${err?.name || 'Error'}: ${err?.message || 'fetch failed'}`;
+      window.MAX_UI?.addAuditLog(`Gemini fetch failed (${msg})`, 'danger');
       return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
     }
   }
@@ -167,6 +228,7 @@
     clearApiKey,
     getModel,
     setModel,
+    autoDetectModel,
     clearHistory,
     ask
   };

@@ -386,14 +386,15 @@
     }
 
     // 5. Shield Mode & Persona Mood commands
-    if (lower.includes('activate shield') || lower.includes('shield on') || lower === 'enable shield') {
-      window.MAX_SHIELD?.setActive(true);
-      say('AI Shield Mode active. Session theme shifted to Emerald.');
-      return;
-    }
-    if (lower.includes('deactivate shield') || lower.includes('shield off') || lower === 'disable shield') {
+    const mentionsShield = lower.includes('shield');
+    if (mentionsShield && /\b(off|deactivate|disable)\b/.test(lower)) {
       const ok = window.MAX_SHIELD?.setActive(false);
       if (ok) say('AI Shield Mode deactivated.');
+      return;
+    }
+    if (mentionsShield && /\b(on|activate|enable|start)\b/.test(lower)) {
+      window.MAX_SHIELD?.setActive(true);
+      say('AI Shield Mode active. Session theme shifted to Emerald.');
       return;
     }
     if (lower === 'study mode' || lower === 'switch to study mode') {
