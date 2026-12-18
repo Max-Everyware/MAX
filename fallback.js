@@ -1,4 +1,4 @@
-/* M.A.X. v2.0 — Offline & API Fallback Responder (window.MAX_FALLBACK) */
+/* M.A.X. v2.0 — General Offline & API Fallback Responder (window.MAX_FALLBACK) */
 
 (function () {
   'use strict';
@@ -23,37 +23,36 @@
     getReply(userText, reason) {
       const q = String(userText || '').trim().toLowerCase();
 
-      // Answer basic local queries even without internet or API key
       if (/\b(time|date|day|today)\b/.test(q)) {
         return getTimeReply();
       }
       if (/^(hi|hello|hey|namaste|hi max|hey max|good morning|good afternoon|good evening)\b/.test(q)) {
-        return 'Hey bro! Nenu MAX, offline-first mode lo ready ga unnanu. Device controls, URL scan, quiz, or documents kosam adagandi.';
+        return 'Hey! I am MAX, your personal AI assistant. How can I help you today?';
       }
       if (q.includes('introduce yourself') || q.includes('who are you') || q.includes('what are you')) {
-        return 'Hello! I am MAX, Mobile Autonomous eXperience. I combine offline device controls, AI Shield cybersecurity checks, assistive documents, and Gemini AI in one secure app.';
+        return 'I am MAX, Mobile Autonomous eXperience — your voice-first AI assistant for everyday questions, device controls, security checks, and offline notes.';
       }
       if (q.includes('thank')) {
-        return 'Anytime bro! Inkoka command cheppandi.';
+        return 'Anytime! Let me know if you need anything else.';
       }
 
       if (reason === 'offline') {
-        return 'Internet offline lo undhi bro. Ayina parledhu — flashlight, battery, quiz, fest schedule, URL scan, password check, and offline documents anni local ga panichesayi.';
+        return 'You are currently offline. I can still check the time, battery, run URL/password scans, or create offline documents.';
       }
       if (reason === 'no_key') {
-        return 'Gemini API key inka set avaledhu bro. Live AI replies kosam command bar lo "set key MEE_API_KEY" ani pampandi. Offline tools ippude vadukovachu.';
+        return 'Gemini API key is not set yet. Type "set key YOUR_API_KEY" in the command bar to turn on live AI answers.';
       }
       if (reason === 'rate_limit') {
-        return 'Gemini free-tier rate limit temporarily hit ayindhi. Konni seconds aagi malli try cheyandi; offline Shield and utility commands ventane panichesayi.';
+        return 'The Gemini API rate limit was reached. Wait a few seconds and try again.';
       }
       if (reason === 'model_not_found') {
-        return 'Configured Gemini model ID match avaledhu bro. Google AI Studio lo active Flash model peru check chesi "set model MODEL_NAME" ani pampandi.';
+        return 'That Gemini model name was not found. Type "set model gemini-2.5-flash" to switch to an active model.';
       }
       if (reason === 'blocked') {
-        return 'Aa request ni current Age Safety Policy block chesindhi. Vere study or utility topic adagandi.';
+        return 'That request was blocked by the active safety policy. Please try a different question.';
       }
 
-      return 'Cloud AI temporary ga reach avvatledhu bro. Local backup active lo undhi — offline commands, URL security scan, quiz, or documents try cheyandi.';
+      return 'I could not reach the Gemini cloud API right now. Check the AI Shield Audit Log below for the exact error code.';
     }
   };
 })();
