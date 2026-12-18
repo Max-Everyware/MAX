@@ -1,1 +1,181 @@
-<h1>MAX loading</h1>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#06090F" />
+  <title>M.A.X. — Mobile Autonomous eXperience</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top HUD Status Bar -->
+    <header class="hud-bar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand-title">M.A.X.</h1>
+          <p class="brand-sub">AI Shield HUD</p>
+        </div>
+      </div>
+
+      <div class="hud-metrics">
+        <span id="hud-clock" class="metric-chip" aria-label="Live clock">--:--</span>
+        <span id="hud-battery" class="metric-chip" aria-label="Battery level">--%</span>
+        <div class="visitor-chip" title="Fest stall visitor counter">
+          <span class="visitor-label">V</span>
+          <span id="visitor-count">0</span>
+          <button id="visitor-plus-btn" type="button" aria-label="Add one visitor">+1</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mic Sensor Strip -->
+    <div class="sensor-row">
+      <span id="mic-status-badge" class="sensor-badge">MIC: STANDBY</span>
+      <span class="sensor-hint">Say "MAX" or tap Talk</span>
+    </div>
+
+    <!-- Center Animated Core Orb -->
+    <section class="orb-section" aria-label="Voice assistant core">
+      <div class="orb-stage">
+        <div id="orb-status" class="orb-core state-idle" role="img" aria-label="M.A.X. status orb">
+          <span class="orb-ring ring-outer"></span>
+          <span class="orb-ring ring-middle"></span>
+          <span class="orb-ring ring-inner"></span>
+          <span class="orb-center">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </span>
+        </div>
+      </div>
+
+      <p id="orb-label" class="orb-label">SYSTEM READY</p>
+
+      <div class="orb-actions">
+        <button id="mic-btn" class="action-btn action-primary" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          </svg>
+          <span>Talk</span>
+        </button>
+
+        <button id="stop-voice-btn" class="action-btn action-ghost" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2" />
+          </svg>
+          <span>Stop</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Controls Strip: AI Shield Toggle + Persona Mood Switcher -->
+    <section class="controls-strip" aria-label="Mode and security controls">
+      <button id="shield-toggle" class="shield-btn" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3Z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <span class="shield-btn-text">Shield Off</span>
+      </button>
+
+      <div id="mood-selector" class="mood-selector" role="group" aria-label="Assistant tone">
+        <button class="mood-btn active" type="button" data-mood="study">Study</button>
+        <button class="mood-btn" type="button" data-mood="bro">Bro</button>
+        <button class="mood-btn" type="button" data-mood="stage">Stage</button>
+      </div>
+    </section>
+
+    <!-- Live Conversation Feed -->
+    <main class="feed-section">
+      <div id="chat-feed" class="chat-feed" role="log" aria-live="polite" aria-label="Conversation history">
+        <div class="msg msg-max">
+          <span class="msg-sender">M.A.X.</span>
+          <p class="msg-text">Systems online. Ask in English or Tenglish, paste a URL to scan, or activate Shield Mode.</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- AI Shield Risk Score & Audit Log Panel -->
+    <section id="shield-panel" class="shield-panel" aria-label="AI Shield security monitor">
+      <div class="shield-panel-head">
+        <span class="shield-title">AI SHIELD MONITOR</span>
+        <div class="risk-readout">
+          <span id="risk-score-value" class="risk-num">0</span>
+          <span class="risk-den">/100</span>
+          <span id="risk-level" class="risk-pill level-low">LOW</span>
+        </div>
+      </div>
+
+      <div class="risk-track" aria-hidden="true">
+        <div id="risk-meter" class="risk-fill" style="width: 0%;"></div>
+      </div>
+
+      <ul id="audit-log" class="audit-log" aria-label="Security audit log">
+        <li class="audit-item audit-safe">
+          <span class="audit-time">--:--:--</span>
+          <span class="audit-msg">Shield monitor ready. Waiting for URL or privacy checks.</span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- Bottom Backup Input Bar -->
+    <footer class="input-bar">
+      <input
+        id="manual-input"
+        type="text"
+        placeholder="Ask MAX, paste URL, or type command..."
+        autocomplete="off"
+        enterkeyhint="send"
+      />
+      <button id="send-btn" type="button" aria-label="Send message">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="22" y1="2" x2="11" y2="13" />
+          <polygon points="22 2 15 22 11 13 2 9 22 2" />
+        </svg>
+      </button>
+    </footer>
+  </div>
+
+  <!-- Panic Lockdown Fullscreen Overlay -->
+  <div id="lockdown-overlay" class="lockdown-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="lockdown-title">
+    <div class="lockdown-card">
+      <div class="lockdown-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      </div>
+      <h2 id="lockdown-title">SYSTEM LOCKED</h2>
+      <p>MIC MUTED &amp; SESSION WIPED</p>
+      <button id="unlock-btn" type="button" class="unlock-btn">Unlock M.A.X.</button>
+    </div>
+  </div>
+
+  <!-- Unobtrusive Standalone UI Test Hook (add class "hidden" on fest day if desired) -->
+  <button id="ui-test-toggle" class="ui-test-toggle" type="button" aria-expanded="false">UI Test</button>
+  <div id="ui-test-drawer" class="ui-test-drawer hidden" role="region" aria-label="UI demo test controls">
+    <button type="button" data-test="idle">Idle</button>
+    <button type="button" data-test="listen">Listen</button>
+    <button type="button" data-test="speak">Speak</button>
+    <button type="button" data-test="shield">Shield</button>
+    <button type="button" data-test="risk">Risk 85</button>
+    <button type="button" data-test="voice">Voice</button>
+    <button type="button" data-test="lock">Lock</button>
+  </div>
+
+  <!-- Exact Module Load Order -->
+  <script src="config.js" defer></script>
+  <script src="commands.js" defer></script>
+  <script src="fallback.js" defer></script>
+  <script src="shield.js" defer></script>
+  <script src="voice-out.js" defer></script>
+  <script src="voice-in.js" defer></script>
+  <script src="ai.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
