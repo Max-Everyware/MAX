@@ -1,88 +1,156 @@
-/* M.A.X. v2.0 — Fast Global Gemini AI Brain (Live Google Search Grounding + Auto-Fallback) */
+/* M.A.X. v2.0 — Rate-Limit-Proof Multi-Provider AI Brain (Groq 3-Model Rotation + Failover + Cache) */
 
 (function () {
   'use strict';
 
-  const KEY_STORAGE = 'MAX_GEMINI_API_KEY';
+  const PRIMARY_KEY_STORAGE = 'MAX_GEMINI_API_KEY';
+  const BACKUP_KEYS_STORAGE = 'MAX_BACKUP_API_KEYS';
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
-  const SEARCH_STORAGE = 'MAX_WEB_SEARCH_ENABLED';
-  const MAX_HISTORY_TURNS = 8;
+  const MAX_HISTORY_TURNS = 4; // Keeps TPM low so rate limits don't trip
+  const CACHE_TTL_MS = 10 * 60 * 1000; // 10 min cache for repeated demo prompts
+
+  const GROQ_FREE_MODELS = [
+    'openai/gpt-oss-20b',
+    'qwen/qwen3.8-27b',
+    'openai/gpt-oss-120b'
+  ];
 
   let history = [];
-  let sessionSearchBlocked = false;
-  let sessionThinkingBlocked = false;
+  let inFlight = false;
+  let cooldownMap = new Map(); // key:model -> timestamp until which it's cooling down
+  let replyCache = new Map();  // normalized prompt + mood -> { text, ts }
 
   const DEFAULT_PERSONAS = {
-    study: 'You are a smart, helpful general-purpose AI assistant and study tutor. Answer any global or local question accurately (places, colleges, science, history, coding, current affairs, daily life) in clear English with natural light Tenglish when the user speaks Tenglish.',
-    bro: 'You are a sharp, friendly personal AI assistant (like an upgraded Siri). Answer any global or real-world question naturally in conversational English or Tenglish. Stay direct, accurate, and concise.',
-    stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic, answering any general, current, or technical question clearly in 1 to 3 punchy sentences.'
+    study: 'You are a smart general-purpose AI assistant and study tutor. Answer clearly in simple English (or light Tenglish if the user uses Tenglish).',
+    bro: 'You are a sharp, friendly personal AI assistant like an upgraded Siri. Reply naturally in conversational English or Tenglish.',
+    stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic in 1 to 3 crisp sentences.'
   };
 
   function safeGet(key) {
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
+  }
+
+  function safeSet(key, val) {
+    try { localStorage.setItem(key, val); return true; } catch (_) { return false; }
+  }
+
+  function detectProvider(apiKey) {
+    const k = String(apiKey || '').trim();
+    if (/^gsk_/i.test(k)) return 'groq';
+    if (/^sk-or-/i.test(k)) return 'openrouter';
+    if (/^nvapi-/i.test(k)) return 'nvidia_unsupported';
+    if (/^AIza/i.test(k)) return 'gemini';
+    return 'gemini';
+  }
+
+  function defaultModelFor(provider) {
+    if (provider === 'groq') return GROQ_FREE_MODELS[0];
+    if (provider === 'openrouter') return 'openrouter/free';
+    return window.MAX_CONFIG?.model || 'gemini-flash-latest';
+  }
+
+  function getBackupKeys() {
     try {
-      return localStorage.getItem(key) || '';
+      const parsed = JSON.parse(safeGet(BACKUP_KEYS_STORAGE) || '[]');
+      return Array.isArray(parsed) ? parsed.filter((k) => typeof k === 'string' && k.trim()) : [];
     } catch (_) {
-      return '';
+      return [];
     }
   }
 
+  function getAllKeys() {
+    const primary = safeGet(PRIMARY_KEY_STORAGE).trim();
+    const backups = getBackupKeys();
+    const list = [];
+    if (primary) list.push(primary);
+    for (const b of backups) {
+      if (b && !list.includes(b)) list.push(b);
+    }
+    return list;
+  }
+
   function hasKey() {
-    return Boolean(safeGet(KEY_STORAGE).trim());
+    return getAllKeys().length > 0;
   }
 
   function setApiKey(key) {
     const clean = String(key || '').trim();
     if (!clean) return false;
-    try {
-      localStorage.setItem(KEY_STORAGE, clean);
-      sessionSearchBlocked = false;
-      sessionThinkingBlocked = false;
-    } catch (_) {
+    const provider = detectProvider(clean);
+    if (provider === 'nvidia_unsupported') {
+      window.MAX_UI?.addAuditLog('NVIDIA nvapi- keys are blocked by browser CORS. Use Groq (gsk_) or OpenRouter (sk-or-).', 'danger');
       return false;
     }
-    window.MAX_UI?.addAuditLog('Gemini API key saved safely in local browser storage.', 'safe');
+    safeSet(PRIMARY_KEY_STORAGE, clean);
+    try { localStorage.removeItem(MODEL_STORAGE); } catch (_) {}
+    cooldownMap.clear();
+    window.MAX_UI?.addAuditLog(`Primary AI key saved (${provider.toUpperCase()} — ${defaultModelFor(provider)}).`, 'safe');
     return true;
+  }
+
+  function addBackupKey(key) {
+    const clean = String(key || '').trim();
+    if (!clean) return { ok: false, message: 'Provide a valid backup API key.' };
+    const provider = detectProvider(clean);
+    if (provider === 'nvidia_unsupported') {
+      return { ok: false, message: 'NVIDIA nvapi- keys are blocked by browser CORS. Use Groq (gsk_), OpenRouter (sk-or-), or Gemini (AIza).' };
+    }
+    const backups = getBackupKeys();
+    if (!backups.includes(clean)) {
+      backups.push(clean);
+      safeSet(BACKUP_KEYS_STORAGE, JSON.stringify(backups));
+    }
+    cooldownMap.clear();
+    window.MAX_UI?.addAuditLog(`Added ${provider.toUpperCase()} backup key (#${backups.length}).`, 'safe');
+    return { ok: true, message: `Backup key saved (${provider.toUpperCase()}). Total active keys: ${getAllKeys().length}.` };
   }
 
   function clearApiKey() {
     try {
-      localStorage.removeItem(KEY_STORAGE);
+      localStorage.removeItem(PRIMARY_KEY_STORAGE);
+      localStorage.removeItem(BACKUP_KEYS_STORAGE);
+      localStorage.removeItem(MODEL_STORAGE);
     } catch (_) {}
-    window.MAX_UI?.addAuditLog('Gemini API key cleared from local storage.', 'warn');
+    cooldownMap.clear();
+    replyCache.clear();
+    window.MAX_UI?.addAuditLog('All saved AI keys cleared from local storage.', 'warn');
   }
 
   function getModel() {
-    return safeGet(MODEL_STORAGE).trim() || window.MAX_CONFIG?.model || 'gemini-flash-latest';
+    const override = safeGet(MODEL_STORAGE).trim();
+    if (override) return override;
+    const primary = safeGet(PRIMARY_KEY_STORAGE).trim();
+    return defaultModelFor(detectProvider(primary));
   }
 
   function setModel(modelName) {
     const clean = String(modelName || '').trim().replace(/^models\//i, '');
     if (!clean) return false;
-    try {
-      localStorage.setItem(MODEL_STORAGE, clean);
-      sessionSearchBlocked = false;
-      sessionThinkingBlocked = false;
-    } catch (_) {
-      return false;
-    }
-    window.MAX_UI?.addAuditLog(`Gemini model updated to ${clean}.`, 'safe');
+    safeSet(MODEL_STORAGE, clean);
+    cooldownMap.clear();
+    window.MAX_UI?.addAuditLog(`AI model override set to ${clean}.`, 'safe');
     return true;
   }
 
-  function isWebSearchEnabled() {
-    return safeGet(SEARCH_STORAGE) !== 'off';
-  }
-
-  function setWebSearch(enabled) {
-    try {
-      localStorage.setItem(SEARCH_STORAGE, enabled ? 'on' : 'off');
-      if (enabled) sessionSearchBlocked = false;
-    } catch (_) {}
-    window.MAX_UI?.addAuditLog(`Live Google Search grounding ${enabled ? 'ON' : 'OFF'}.`, 'safe');
+  function getKeySummary() {
+    const keys = getAllKeys();
+    if (!keys.length) return 'No API keys configured yet.';
+    return keys
+      .map((k, idx) => `${idx === 0 ? 'Primary' : `Backup ${idx}`}: ${detectProvider(k).toUpperCase()} (${k.slice(0, 6)}...)`)
+      .join(' | ');
   }
 
   function clearHistory() {
     history = [];
+    replyCache.clear();
+  }
+
+  function cleanSpokenOutput(raw) {
+    return String(raw || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+      .replace(/[*#_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function buildSystemInstruction() {
@@ -90,92 +158,155 @@
     const customPersona = window.MAX_CONFIG?.personas?.[mood];
     const persona = customPersona || DEFAULT_PERSONAS[mood] || DEFAULT_PERSONAS.study;
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
-    const today = new Date().toLocaleDateString('en-IN', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric'
-    });
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X. (Mobile Autonomous eXperience)'}, a general-purpose voice-first AI assistant. Today is ${today}.`,
-      'Answer ANY global or local question directly and accurately (world knowledge, Indian colleges & locations, live news, sports, coding, science, daily help). Use Google Search when up-to-date or specific local facts are needed. Never talk about tech fests or stalls unless explicitly asked.',
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a general-purpose voice AI assistant. Answer any global or local question directly and accurately.`,
       persona,
       ageRule,
-      'VOICE OUTPUT RULE: Reply in plain spoken sentences only. Do NOT use markdown asterisks, hashtags, backticks, links, or bullet symbols because replies are read aloud by Text-to-Speech. Keep answers crisp and natural (2 to 4 sentences unless detailed explanation is requested).'
+      'Reply in 2 to 3 crisp plain spoken sentences with zero markdown symbols (*, #, `) for Text-to-Speech.'
     ]
       .filter(Boolean)
-      .join('\n\n');
+      .join(' ');
   }
 
-  async function autoDetectModel(apiKey) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-      );
-      if (!res.ok) return '';
-      const data = await res.json();
-      const models = Array.isArray(data.models) ? data.models : [];
+  function isCoolingDown(slotId) {
+    const until = cooldownMap.get(slotId) || 0;
+    return Date.now() < until;
+  }
 
-      const textModels = models
-        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-        .map((m) => String(m.name || '').replace(/^models\//i, ''))
-        .filter((id) => id && !/(embedding|imagen|veo|tts|audio|live|image|vision|robotics|computer-use)/i.test(id));
+  function markCooldown(slotId, seconds) {
+    const secs = Math.max(15, Math.min(300, Number(seconds) || 65));
+    cooldownMap.set(slotId, Date.now() + secs * 1000);
+  }
 
-      const flashModels = textModels.filter((id) => /gemini.*flash/i.test(id));
-      return (
-        flashModels.find((id) => /flash-lite/i.test(id)) ||
-        flashModels.find((id) => id === 'gemini-flash-latest') ||
-        flashModels[0] ||
-        textModels.find((id) => /^gemini/i.test(id)) ||
-        ''
-      );
-    } catch (_) {
-      return '';
+  /* ---- OpenAI-Compatible Call (Groq & OpenRouter) ---- */
+  async function callOpenAICompat(provider, apiKey, model, userText) {
+    const url =
+      provider === 'groq'
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://openrouter.ai/api/v1/chat/completions';
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    };
+
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = window.location.origin || 'https://max-everyware.github.io';
+      headers['X-Title'] = 'M.A.X. Voice Assistant';
     }
-  }
 
-  async function callGenerate(model, apiKey, contents, opts) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const messages = [
+      { role: 'system', content: buildSystemInstruction() },
+      ...history.map((h) => ({ role: h.role, content: h.text })),
+      { role: 'user', content: userText }
+    ];
+
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 45000);
+    const timeoutId = setTimeout(() => controller.abort(), 18000);
 
-    const generationConfig = {
-      temperature: 0.7,
-      maxOutputTokens: 1024
-    };
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: 0.65,
+          max_tokens: 1024
+        })
+      });
+      clearTimeout(timeoutId);
 
-    // LOW thinking level keeps replies fast (avoids 25s timeouts)
-    if (opts.useLowThinking) {
-      generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+      if (!res.ok) {
+        const retryAfter = parseInt(res.headers.get('retry-after') || '0', 10) || 65;
+        let detail = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error?.message) detail = `${res.status}: ${j.error.message.slice(0, 85)}`;
+        } catch (_) {}
+        return { ok: false, status: res.status, retryAfter, error: detail };
+      }
+
+      const data = await res.json();
+      const raw = data?.choices?.[0]?.message?.content || '';
+      const text = cleanSpokenOutput(raw);
+      if (!text) return { ok: false, status: 500, retryAfter: 30, error: 'Empty model reply' };
+      return { ok: true, text, usedModel: data?.model || model };
+    } catch (err) {
+      clearTimeout(timeoutId);
+      const msg = err?.name === 'AbortError' ? 'Timeout (18s)' : err?.message || 'Network error';
+      return { ok: false, status: 0, retryAfter: 20, error: msg };
     }
+  }
 
-    const payload = {
-      systemInstruction: {
-        parts: [{ text: buildSystemInstruction() }]
-      },
-      contents,
-      generationConfig
-    };
+  /* ---- Single-Shot Gemini Call (No hidden retries that burn quota) ---- */
+  async function callGemini(apiKey, model, userText) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const contents = [
+      ...history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] })),
+      { role: 'user', parts: [{ text: userText }] }
+    ];
 
-    // Enable live Google Search grounding for global & real-time facts
-    if (opts.useSearch) {
-      payload.tools = [{ google_search: {} }];
-    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
+          contents,
+          generationConfig: { temperature: 0.65, maxOutputTokens: 1024 }
+        })
       });
       clearTimeout(timeoutId);
-      return res;
+
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error?.message) detail = `${res.status}: ${j.error.message.slice(0, 95)}`;
+        } catch (_) {}
+        const isZeroLimit = /limit:\s*0/i.test(detail);
+        return { ok: false, status: res.status, retryAfter: isZeroLimit ? 300 : 65, error: detail };
+      }
+
+      const data = await res.json();
+      const cand = data?.candidates?.[0];
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const raw = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join(' ');
+      const text = cleanSpokenOutput(raw);
+      if (!text) return { ok: false, status: 500, retryAfter: 30, error: `Empty reply (${cand?.finishReason || 'none'})` };
+      return { ok: true, text, usedModel: model };
     } catch (err) {
       clearTimeout(timeoutId);
-      throw err;
+      const msg = err?.name === 'AbortError' ? 'Timeout (25s)' : err?.message || 'Network error';
+      return { ok: false, status: 0, retryAfter: 25, error: msg };
     }
+  }
+
+  /* ---- Build ordered list of (key, provider, model) candidates ---- */
+  function buildAttempts(keys, overrideModel) {
+    const attempts = [];
+    keys.forEach((key, idx) => {
+      const provider = detectProvider(key);
+      if (provider === 'nvidia_unsupported') return;
+
+      if (provider === 'groq') {
+        const models = idx === 0 && overrideModel
+          ? [overrideModel, ...GROQ_FREE_MODELS.filter((m) => m !== overrideModel)]
+          : GROQ_FREE_MODELS;
+        models.forEach((model) => attempts.push({ key, keyIndex: idx + 1, provider, model }));
+      } else {
+        const model = idx === 0 && overrideModel ? overrideModel : defaultModelFor(provider);
+        attempts.push({ key, keyIndex: idx + 1, provider, model });
+      }
+    });
+    return attempts;
   }
 
   async function ask(userText) {
@@ -186,113 +317,75 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'offline') || 'You are offline.';
     }
 
-    const apiKey = safeGet(KEY_STORAGE).trim();
-    if (!apiKey) {
-      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Set your Gemini API key first.';
+    const keys = getAllKeys();
+    if (!keys.length) {
+      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Set your API key first.';
     }
 
-    let model = getModel();
-    const contents = [
-      ...history,
-      { role: 'user', parts: [{ text: cleanText }] }
-    ];
+    // Return cached reply if same question is repeated during testing/stage demo
+    const mood = window.MAX_UI?.getActiveMood?.() || 'study';
+    const cacheKey = `${mood}::${cleanText.toLowerCase()}`;
+    const cached = replyCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
+      return cached.text;
+    }
 
+    if (inFlight) {
+      return 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
+    }
+
+    inFlight = true;
     const orbLabel = document.getElementById('orb-label');
     const prevLabel = orbLabel ? orbLabel.textContent : '';
-    if (orbLabel) orbLabel.textContent = 'SEARCHING CLOUD...';
+    if (orbLabel) orbLabel.textContent = 'THINKING...';
+
+    const overrideModel = safeGet(MODEL_STORAGE).trim();
+    const attempts = buildAttempts(keys, overrideModel);
+    let lastStatus = 0;
 
     try {
-      let useSearch = isWebSearchEnabled() && !sessionSearchBlocked;
-      let useLowThinking = !sessionThinkingBlocked;
+      for (let i = 0; i < attempts.length; i += 1) {
+        const item = attempts[i];
+        const slotId = `${item.key.slice(0, 12)}::${item.model}`;
+        if (isCoolingDown(slotId)) continue;
 
-      let res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+        const result =
+          item.provider === 'gemini'
+            ? await callGemini(item.key, item.model, cleanText)
+            : await callOpenAICompat(item.provider, item.key, item.model, cleanText);
 
-      // If 400/403 happens due to google_search or thinkingConfig on this model/tier, auto-retry cleanly
-      if (res.status === 400 || res.status === 403) {
-        let errMsg = '';
-        try {
-          const j = await res.clone().json();
-          errMsg = String(j?.error?.message || '').toLowerCase();
-        } catch (_) {}
+        if (result.ok) {
+          history.push({ role: 'user', text: cleanText });
+          history.push({ role: 'assistant', text: result.text });
+          while (history.length > MAX_HISTORY_TURNS * 2) history.splice(0, 2);
 
-        if (useSearch && (errMsg.includes('search') || errMsg.includes('tool') || errMsg.includes('grounding') || res.status === 403)) {
-          sessionSearchBlocked = true;
-          useSearch = false;
-          window.MAX_UI?.addAuditLog('Web search tool unavailable on this key/model — switching to direct Gemini.', 'warn');
-          res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+          replyCache.set(cacheKey, { text: result.text, ts: Date.now() });
+          if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
+
+          window.MAX_UI?.addAuditLog(
+            `AI OK: ${item.provider.toUpperCase()} (${result.usedModel}) [Key #${item.keyIndex}]`,
+            'safe'
+          );
+          return result.text;
         }
 
-        if (res.status === 400 && useLowThinking) {
-          sessionThinkingBlocked = true;
-          useLowThinking = false;
-          res = await callGenerate(model, apiKey, contents, { useSearch, useLowThinking });
+        lastStatus = result.status;
+        if (result.status === 429 || result.status === 404) {
+          markCooldown(slotId, result.retryAfter);
         }
+        window.MAX_UI?.addAuditLog(
+          `${item.provider.toUpperCase()} #${item.keyIndex} (${item.model}) -> ${result.error}`,
+          'warn'
+        );
       }
 
-      // If model 404s, auto-detect fastest active Flash model and retry once
-      if (res.status === 404) {
-        window.MAX_UI?.addAuditLog(`Model "${model}" returned 404 — auto-detecting active model...`, 'warn');
-        const detected = await autoDetectModel(apiKey);
-        if (detected && detected !== model) {
-          model = detected;
-          setModel(model);
-          res = await callGenerate(model, apiKey, contents, {
-            useSearch: isWebSearchEnabled() && !sessionSearchBlocked,
-            useLowThinking: !sessionThinkingBlocked
-          });
-        }
-      }
-
-      if (res.status === 429) {
-        window.MAX_UI?.addAuditLog(`Gemini rate limit (429) on ${model}.`, 'warn');
-        return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
-      }
-      if (res.status === 404) {
-        window.MAX_UI?.addAuditLog(`Gemini model "${model}" returned 404.`, 'warn');
-        return window.MAX_FALLBACK?.getReply(cleanText, 'model_not_found');
-      }
-      if (!res.ok) {
-        let errDetail = `HTTP ${res.status}`;
-        try {
-          const errJson = await res.json();
-          if (errJson?.error?.message) errDetail = `${res.status}: ${errJson.error.message.slice(0, 100)}`;
-        } catch (_) {}
-        window.MAX_UI?.addAuditLog(`Gemini API error (${errDetail})`, 'danger');
-        return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
-      }
-
-      const data = await res.json();
-      const cand = data?.candidates?.[0];
-      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-      const rawReply = parts
-        .filter((p) => !p.thought && typeof p.text === 'string')
-        .map((p) => p.text)
-        .join(' ');
-      const reply = rawReply.replace(/[*#_`~]/g, '').replace(/\s+/g, ' ').trim();
-
-      if (!reply) {
-        const reason = cand?.finishReason || data?.promptFeedback?.blockReason || 'empty';
-        window.MAX_UI?.addAuditLog(`Gemini returned empty text (reason: ${reason}) on ${model}.`, 'warn');
-        return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
-      }
-
-      if (cand?.groundingMetadata?.webSearchQueries?.length) {
-        window.MAX_UI?.addAuditLog(`Live Google Search grounded (${model}).`, 'safe');
-      }
-
-      history.push({ role: 'user', parts: [{ text: cleanText }] });
-      history.push({ role: 'model', parts: [{ text: reply }] });
-      while (history.length > MAX_HISTORY_TURNS * 2) {
-        history.splice(0, 2);
-      }
-
-      return reply;
-    } catch (err) {
-      const msg = err?.name === 'AbortError' ? 'Request timed out (45s)' : `${err?.name || 'Error'}: ${err?.message || 'fetch failed'}`;
-      window.MAX_UI?.addAuditLog(`Gemini fetch failed (${msg})`, 'danger');
+      if (lastStatus === 429) return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
+      if (lastStatus === 404) return window.MAX_FALLBACK?.getReply(cleanText, 'model_not_found');
       return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
     } finally {
-      if (orbLabel && orbLabel.textContent === 'SEARCHING CLOUD...') {
+      inFlight = false;
+      if (orbLabel && orbLabel.textContent === 'THINKING...') {
         orbLabel.textContent = prevLabel || 'SYSTEM READY';
       }
     }
@@ -301,12 +394,11 @@
   window.MAX_AI = {
     hasKey,
     setApiKey,
+    addBackupKey,
     clearApiKey,
     getModel,
     setModel,
-    isWebSearchEnabled,
-    setWebSearch,
-    autoDetectModel,
+    getKeySummary,
     clearHistory,
     ask
   };

@@ -317,16 +317,16 @@
       say('Gemini API key cleared from local storage.');
       return;
     }
-    const modelMatch = cleanText.match(/^set\s+model\s+(\S+)$/i);
-    if (modelMatch) {
-      window.MAX_AI?.setModel(modelMatch[1]);
-      say(`Gemini model updated to ${modelMatch[1]}.`);
-      return;
-    }
-    if (lower === 'show model') {
-      say(`Active Gemini model is ${window.MAX_AI?.getModel?.() || 'not set'}.`);
-      return;
-    }
+    const backupMatch = cleanText.match(/^set\s+backup\s+(\S+)$/i);
+if (backupMatch) {
+  const res = window.MAX_AI?.addBackupKey(backupMatch[1]);
+  say(res?.message || 'Backup key handler unavailable.', res?.ok ? 'max' : 'alert');
+  return;
+}
+if (lower === 'show keys') {
+  say(window.MAX_AI?.getKeySummary?.() || 'No keys saved.');
+  return;
+}
 
     // Password check command (never echo password to chat!)
     const pwMatch = cleanText.match(/^check\s+password\s+(.+)$/i);
