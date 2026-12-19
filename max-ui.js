@@ -163,7 +163,22 @@
     if (hero) hero.classList.add('hidden');
     session.messages.forEach((m) => appendBubbleDOM(m.sender, m.text, m.imageThumb));
   }
-
+    function hydrateMessages(messages) {
+    const session = getActiveSession();
+    if (!session || !Array.isArray(messages) || !messages.length) return;
+    session.messages = messages.slice(-60).map((m) => ({
+    sender: m.sender || 'max',
+    text: String(m.text || ''),
+    imageThumb: m.imageThumb || ''
+    }));
+  const firstUser = session.messages.find((m) => m.sender === 'user');
+  if (firstUser && session.title === 'New chat') {
+    session.title = firstUser.text.trim().slice(0, 34);
+  }
+  saveSessions();
+  renderActiveChat();
+  renderHistorySidebar();
+}
   function addMessage(sender, text) {
     if (!text) return;
     const thumb = sender === 'user' ? pendingImageThumb : '';
@@ -253,7 +268,12 @@
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         pendingImageDataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        pendingImageThumb = pendingImageDataUrl;
+        const tCanvas = document.createElement('canvas');
+        const tScale = Math.min(1, 180 / Math.max(img.width, img.height));
+        tCanvas.width = Math.round(img.width * tScale);
+        tCanvas.height = Math.round(img.height * tScale);
+        tCanvas.getContext('2d').drawImage(img, 0, 0, tCanvas.width, tCanvas.height);
+        pendingImageThumb = tCanvas.toDataURL('image/jpeg', 0.55);
 
         const bar = document.getElementById('image-preview-bar');
         const thumb = document.getElementById('image-preview-thumb');
@@ -319,7 +339,18 @@
         }
       }
     };
-    rec.onerror = () => { wakeRec = null; };
+    rec.onerror = (ev) => {
+      wakeRec = null;
+      if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+        wakeActive = false;
+        const btn = document.getElementById('wake-toggle-btn');
+        if (btn) {
+          btn.textContent = '🎙️ "MAX" Wake: Off';
+          btn.classList.remove('active');
+        }
+        addAuditLog('Wake listener stopped: microphone permission denied.', 'danger');
+      }
+    };
     rec.onend = () => {
       wakeRec = null;
       if (wakeActive && !window.MAX_VOICE_IN?.isActive?.() && !window.MAX_VOICE?.isSpeaking?.()) {
@@ -332,6 +363,11 @@
 
   function toggleWakeWord(forceState) {
     wakeActive = typeof forceState === 'boolean' ? forceState : !wakeActive;
+    if (wakeActive && !(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+      wakeActive = false;
+      addAuditLog('Web Wake Word not supported in this WebView (use native Android speech).', 'warn');
+      return;
+    }    
     const btn = document.getElementById('wake-toggle-btn');
     if (btn) {
       btn.textContent = `🎙️ "MAX" Wake: ${wakeActive ? 'On' : 'Off'}`;
@@ -420,6 +456,7 @@
 
   window.MAX_UI = Object.assign(window.MAX_UI || {}, {
     addMessage,
+    hydrateMeassages,
     setState,
     addAuditLog,
     createNewSession,

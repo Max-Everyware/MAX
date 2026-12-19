@@ -298,14 +298,22 @@
     }
   }
 
-  async function callDirectGroq(apiKey, userText) {
+  async function callDirectGroq(apiKey, userText, imageDataUrl) {
+    const userContent = imageDataUrl
+      ? [
+          { type: 'text', text: userText },
+          { type: 'image_url', image_url: { url: imageDataUrl } }
+        ]
+      : userText;
+
     const messages = [
       { role: 'system', content: buildSystemInstruction() },
       ...history.map((h) => ({ role: h.role, content: h.text })),
-      { role: 'user', content: userText }
+      { role: 'user', content: userContent }
     ];
 
-    for (const model of GROQ_FREE_MODELS) {
+    const models = imageDataUrl ? ['qwen/qwen3.8-27b'] : GROQ_FREE_MODELS;
+    for (const model of models) {
       try {
         const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
@@ -336,13 +344,19 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Configure Global Proxy URL or API key.';
     }
 
-    // Grab any attached image FIRST (before checking text cache)
-    const pendingImg = window.MAX_UI?.consumePendingImage?.() || '';
-
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const lang = getLanguage();
     const titlePart = mood === 'professional' ? `::${getProTitle()}` : '';
     const cacheKey = `${lang.code}::${mood}${titlePart}::${cleanText.toLowerCase()}`;
+
+    if (inFlight) {
+      return mood === 'professional'
+        ? `Please wait two seconds while I complete your previous request, ${getProTitle()}.`
+        : 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
+    }
+
+    // Grab any attached image ONLY after confirming AI is free
+    const pendingImg = window.MAX_UI?.consumePendingImage?.() || '';
 
     if (!pendingImg) {
       const cached = replyCache.get(cacheKey);
@@ -350,12 +364,6 @@
         window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
         return cached.text;
       }
-    }
-
-    if (inFlight) {
-      return mood === 'professional'
-        ? `Please wait two seconds while I complete your previous request, ${getProTitle()}.`
-        : 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
     }
 
     inFlight = true;
@@ -391,7 +399,7 @@
 
       const localGroqKeys = getAllLocalKeys().filter((k) => detectProvider(k) === 'groq');
       for (const k of localGroqKeys) {
-        const res = await callDirectGroq(k, cleanText);
+        const res = await callDirectGroq(k, cleanText, pendingImg);
         if (res.ok) {
           history.push({ role: 'user', text: cleanText });
           history.push({ role: 'assistant', text: res.text });

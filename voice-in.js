@@ -1,4 +1,4 @@
-/* M.A.X. v2.6 — Mobile-HD Whisper Voice Input (Fixes Android Muffled Call-Mic Mode + Dynamic Noise Floor) */
+/* M.A.X. v3.0 — Mobile-HD Whisper Voice Input (APK-Safe + Double-Tap Lock + Network Timeout) */
 
 (function () {
   'use strict';
@@ -9,7 +9,9 @@
   let currentLang = 'en-IN';
   let commandCallback = null;
   let active = false;
-  let prevOrbLabel = 'SYSTEM READY';
+  let starting = false;
+  let startToken = 0;
+  let prevOrbLabel = 'READY';
 
   let mediaStream = null;
   let mediaRecorder = null;
@@ -53,9 +55,10 @@
 
   function resetUI() {
     active = false;
+    starting = false;
     if (!window.MAX_VOICE?.isSpeaking?.()) {
       window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
-      setOrbText(prevOrbLabel || 'SYSTEM READY');
+      setOrbText(prevOrbLabel || 'READY');
     }
   }
 
@@ -95,15 +98,21 @@
     const langParam = savedLang.name.toLowerCase() === 'tenglish' ? 'auto' : (savedLang.code || currentLang || 'en-IN');
 
     setOrbText('UNDERSTANDING...');
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+
     try {
       const res = await fetch(
         `${proxyBase}/stt?lang=${encodeURIComponent(langParam)}&ext=${encodeURIComponent(ext)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': blob.type || 'audio/webm' },
+          signal: controller.signal,
           body: blob
         }
       );
+      clearTimeout(timeoutId);
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         window.MAX_UI?.addAuditLog(`HD Voice warning: ${data.error || `HTTP ${res.status}`}`, 'warn');
@@ -117,26 +126,36 @@
         );
         return text;
       }
-      window.MAX_UI?.addAuditLog('Mic heard no clear speech — tap Talk and speak closer.', 'warn');
+      window.MAX_UI?.addAuditLog('Mic heard no clear speech — tap Mic and speak closer.', 'warn');
       return '';
     } catch (err) {
-      window.MAX_UI?.addAuditLog(`HD Voice error: ${err?.message || 'network'}`, 'warn');
+      clearTimeout(timeoutId);
+      const msg = err?.name === 'AbortError' ? 'Voice upload timeout (20s)' : (err?.message || 'network');
+      window.MAX_UI?.addAuditLog(`HD Voice error: ${msg}`, 'warn');
       return '';
     }
   }
 
   async function startWhisperRecording() {
+    if (starting) return false;
+    starting = true;
+    const myToken = ++startToken;
+
     const { mime, ext } = pickMimeType();
     cancelUpload = false;
     hasSpoken = false;
     audioChunks = [];
 
     if (IS_MOBILE) {
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 150));
     }
 
-    // CRITICAL ANDROID FIX: echoCancellation:false prevents Android Chrome from switching
-    // to muffled 8kHz phone-call mic mode, keeping crisp HD wideband microphone audio!
+    if (myToken !== startToken) {
+      starting = false;
+      return false;
+    }
+
+    // Android fix: echoCancellation:false keeps crisp HD wideband mic instead of 8kHz call mode
     const audioConstraints = IS_MOBILE
       ? {
           echoCancellation: false,
@@ -156,9 +175,16 @@
     } catch (err) {
       window.MAX_UI?.addMessage(
         'alert',
-        'Mic permission blocked! Address bar lo Lock icon click chesi Microphone -> Allow chesi refresh cheyandi.'
+        'Microphone permission blocked! App Settings / Browser Lock icon lo Microphone -> Allow cheyandi.'
       );
       window.MAX_UI?.addAuditLog(`Mic denied: ${err?.name || 'permission'}`, 'danger');
+      resetUI();
+      return false;
+    }
+
+    // If user hit Stop while getUserMedia was resolving, immediately release mic
+    if (myToken !== startToken) {
+      cleanupAudioHardware();
       resetUI();
       return false;
     }
@@ -171,13 +197,15 @@
         mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
       } catch (__) {
         cleanupAudioHardware();
+        starting = false;
         return startBrowserFallback();
       }
     }
 
+    starting = false;
     active = true;
     window.MAX_UI?.setState('listening');
-    setOrbText(IS_MOBILE ? 'LISTENING HD (MOBILE)...' : 'LISTENING (HD)...');
+    setOrbText(IS_MOBILE ? 'LISTENING HD...' : 'LISTENING (HD)...');
 
     const startTime = Date.now();
     let lastSoundTime = startTime;
@@ -223,14 +251,14 @@
           lastSoundTime = now;
           if (loudFrames >= 2 && !hasSpoken) {
             hasSpoken = true;
-            setOrbText('HEARING YOU... (tap to send)');
+            setOrbText('HEARING YOU...');
           }
         }
 
         if (hasSpoken && now - lastSoundTime > silenceStopMs) {
           finishWhisperRecording(false);
         } else if (!hasSpoken && now - startTime > 6500) {
-          window.MAX_UI?.addAuditLog('Mic heard no speech — tap Talk and speak closer.', 'warn');
+          window.MAX_UI?.addAuditLog('Mic heard no speech — tap Mic and speak closer.', 'warn');
           finishWhisperRecording(true);
         }
       }, 90);
@@ -268,6 +296,7 @@
   function finishWhisperRecording(abortWithoutSend) {
     cancelUpload = Boolean(abortWithoutSend);
     active = false;
+    starting = false;
     if (vadInterval) { clearInterval(vadInterval); vadInterval = null; }
     if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
     if (mediaRecorder && mediaRecorder.state === 'recording') {
@@ -282,7 +311,7 @@
 
   function startBrowserFallback() {
     if (!SpeechRec) {
-      window.MAX_UI?.addMessage('alert', 'Voice input offline mode requires Google Chrome or Edge.');
+      window.MAX_UI?.addMessage('alert', 'Offline voice recognition unavailable here. Connect to internet for HD Whisper Voice.');
       resetUI();
       return false;
     }
@@ -343,6 +372,7 @@
   }
 
   function start() {
+    if (starting) return false;
     window.MAX_VOICE?.stop?.();
 
     if (active && mediaRecorder && mediaRecorder.state === 'recording') {
@@ -377,6 +407,8 @@
   }
 
   function stop() {
+    startToken += 1;
+    starting = false;
     if (mediaRecorder && mediaRecorder.state === 'recording') {
       finishWhisperRecording(true);
       return;
@@ -399,7 +431,7 @@
     toggle,
     setLang,
     getLang,
-    isActive: () => active,
+    isActive: () => active || starting,
     isSupported,
     onCommand(cb) {
       commandCallback = cb;

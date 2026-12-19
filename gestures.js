@@ -1,9 +1,10 @@
-/* M.A.X. v3.0 — Real-Time Hand Gesture Controller (MediaPipe Hands — Zero Lag Lite Mode) */
+/* M.A.X. v3.0 — Real-Time Hand Gesture Controller (MediaPipe Hands — APK-Safe Zero Lag Lite Mode) */
 
 (function () {
   'use strict';
 
   let running = false;
+  let sendingFrame = false;
   let stream = null;
   let hands = null;
   let rafId = null;
@@ -90,6 +91,12 @@
     const video = document.getElementById('gesture-video');
     if (!pip || !video) return;
 
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setBadge('Camera unavailable');
+      window.MAX_UI?.addAuditLog('Camera needs HTTPS or Android APK camera permission.', 'danger');
+      return;
+    }
+
     pip.classList.remove('hidden');
     setBadge('⏳ Loading AI Vision...');
 
@@ -107,7 +114,7 @@
       });
       hands.setOptions({
         maxNumHands: 1,
-        modelComplexity: 0, // Fast lite model for smooth laptop + phone FPS
+        modelComplexity: 0,
         minDetectionConfidence: 0.7,
         minTrackingConfidence: 0.65
       });
@@ -132,15 +139,22 @@
       });
 
       running = true;
+      sendingFrame = false;
       updateToggleBtn();
       setBadge('✋ Gestures Ready');
       window.MAX_UI?.addAuditLog('Hand Gestures Active (☝️ Talk | ✋ Stop | ✌️ Mode | 👍 Shield)', 'safe');
 
       const loop = async (ts) => {
         if (!running) return;
-        if (ts - lastFrameTs >= 85 && video.readyState >= 2) {
+        if (!sendingFrame && hands && ts - lastFrameTs >= 100 && video.readyState >= 2) {
           lastFrameTs = ts;
-          try { await hands.send({ image: video }); } catch (_) {}
+          sendingFrame = true;
+          try {
+            await hands.send({ image: video });
+          } catch (_) {
+          } finally {
+            sendingFrame = false;
+          }
         }
         rafId = requestAnimationFrame(loop);
       };
@@ -154,9 +168,16 @@
 
   function stop() {
     running = false;
+    sendingFrame = false;
+    stableGesture = '';
+    stableCount = 0;
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     if (hands) { try { hands.close(); } catch (_) {} hands = null; }
     if (stream) { try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {} stream = null; }
+    const video = document.getElementById('gesture-video');
+    if (video) {
+      try { video.pause(); video.srcObject = null; } catch (_) {}
+    }
     document.getElementById('gesture-pip')?.classList.add('hidden');
     updateToggleBtn();
   }
