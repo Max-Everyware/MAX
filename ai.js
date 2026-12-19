@@ -1,4 +1,4 @@
-/* M.A.X. v2.6 — Global Zero-Setup Multilingual AI Brain (Dual Modes + Cloud DB Memory Sync) */
+/* M.A.X. v3.0 — Global Zero-Setup Multilingual AI Brain (Vision Image Upload + Dual Modes + Cloud DB Memory) */
 
 (function () {
   'use strict';
@@ -178,7 +178,7 @@
       `Mode: ${mood.toUpperCase()}${mood === 'professional' ? ` (${getProTitle()})` : ''}`,
       `Language: ${lang.name} (${lang.code})`
     ];
-    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Cloud DB: ACTIVE');
+    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Vision + Cloud DB: ACTIVE');
     getAllLocalKeys().forEach((k, idx) => {
       parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
     });
@@ -246,7 +246,7 @@
     }
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Personal Mode, Professional Mode, Offline Docs, Quiz Battle, and World Language support.`,
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Personal Mode, Professional Mode, Hand Gestures, Image Vision, Offline Docs, Quiz Battle, and World Language support.`,
       'If a short voice input looks garbled or unclear (e.g., 2 random words from speech recognition), do NOT guess random websites; politely ask the user to repeat clearly in 1 short sentence.',
       personaRule,
       langRule,
@@ -257,15 +257,22 @@
       .join(' ');
   }
 
-  async function callGlobalProxy(userText) {
+  async function callGlobalProxy(userText, imageDataUrl) {
+    const userContent = imageDataUrl
+      ? [
+          { type: 'text', text: userText },
+          { type: 'image_url', image_url: { url: imageDataUrl } }
+        ]
+      : userText;
+
     const messages = [
       { role: 'system', content: buildSystemInstruction() },
       ...history.map((h) => ({ role: h.role, content: h.text })),
-      { role: 'user', content: userText }
+      { role: 'user', content: userContent }
     ];
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 22000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
       const res = await fetch(GLOBAL_PROXY_URL, {
@@ -286,7 +293,7 @@
       return { ok: true, text, usedModel: data.model || 'auto', keySlot: data.keySlot || 1 };
     } catch (err) {
       clearTimeout(timeoutId);
-      const msg = err?.name === 'AbortError' ? 'Timeout (22s)' : err?.message || 'Proxy unreachable';
+      const msg = err?.name === 'AbortError' ? 'Timeout (25s)' : err?.message || 'Proxy unreachable';
       return { ok: false, status: 0, error: msg };
     }
   }
@@ -329,14 +336,20 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Configure Global Proxy URL or API key.';
     }
 
+    // Grab any attached image FIRST (before checking text cache)
+    const pendingImg = window.MAX_UI?.consumePendingImage?.() || '';
+
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const lang = getLanguage();
     const titlePart = mood === 'professional' ? `::${getProTitle()}` : '';
     const cacheKey = `${lang.code}::${mood}${titlePart}::${cleanText.toLowerCase()}`;
-    const cached = replyCache.get(cacheKey);
-    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-      window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
-      return cached.text;
+
+    if (!pendingImg) {
+      const cached = replyCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+        window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
+        return cached.text;
+      }
     }
 
     if (inFlight) {
@@ -348,20 +361,23 @@
     inFlight = true;
     const orbLabel = document.getElementById('orb-label');
     const prevLabel = orbLabel ? orbLabel.textContent : '';
-    if (orbLabel) orbLabel.textContent = 'THINKING...';
+    if (orbLabel) orbLabel.textContent = pendingImg ? 'ANALYZING IMAGE...' : 'THINKING...';
+    window.MAX_UI?.setState?.('thinking');
 
     let lastStatus = 0;
 
     try {
       if (isProxyConfigured()) {
-        const res = await callGlobalProxy(cleanText);
+        const res = await callGlobalProxy(cleanText, pendingImg);
         if (res.ok) {
-          history.push({ role: 'user', text: cleanText });
+          history.push({ role: 'user', text: pendingImg ? `[Image] ${cleanText}` : cleanText });
           history.push({ role: 'assistant', text: res.text });
           while (history.length > MAX_HISTORY_TURNS * 2) history.splice(0, 2);
 
-          replyCache.set(cacheKey, { text: res.text, ts: Date.now() });
-          if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
+          if (!pendingImg) {
+            replyCache.set(cacheKey, { text: res.text, ts: Date.now() });
+            if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
+          }
 
           window.MAX_UI?.addAuditLog(
             `AI OK: M.A.X. Cloud (${res.usedModel}) [${mood.toUpperCase()} | ${lang.name} | Slot #${res.keySlot}]`,
@@ -388,8 +404,11 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
     } finally {
       inFlight = false;
-      if (orbLabel && orbLabel.textContent === 'THINKING...') {
-        orbLabel.textContent = prevLabel || 'SYSTEM READY';
+      if (orbLabel && /THINKING|ANALYZING/.test(orbLabel.textContent)) {
+        orbLabel.textContent = prevLabel || 'READY';
+      }
+      if (!window.MAX_VOICE?.isSpeaking?.() && !window.MAX_VOICE_IN?.isActive?.()) {
+        window.MAX_UI?.setState?.(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
       }
     }
   }
