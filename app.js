@@ -1,79 +1,70 @@
-/* M.A.X. v2.1 — Core Offline-First Router, Global World-Language Switcher & Multilingual TTS */
+/* M.A.X. v2.2 — Offline-First Router, Cloud Multilingual Voice (All World Languages) & Smart Tenglish/Telugu Commands */
 
 (function () {
   'use strict';
 
-  /* 60+ Global & Indian Languages (plus dynamic fallback for ANY other world language) */
   const WORLD_LANGUAGES = [
-    { name: 'English', code: 'en-IN', aliases: ['english', 'eng', 'en'], greeting: 'Switched to English. How can I help you?' },
-    { name: 'Tenglish', code: 'en-IN', aliases: ['tenglish', 'telugu english', 'hinglish telugu'], greeting: 'Tenglish mode on chesa bro! Cheppu em kavali?' },
-    { name: 'Telugu', code: 'te-IN', aliases: ['telugu', 'తెలుగు'], greeting: 'తెలుగు భాషలోకి మార్చాను. మీకు ఎలా సహాయం చేయగలను?' },
-    { name: 'Hindi', code: 'hi-IN', aliases: ['hindi', 'हिन्दी', 'हिंदी'], greeting: 'मैंने भाषा हिंदी में बदल दी है। मैं आपकी क्या मदद कर सकता हूँ?' },
-    { name: 'Tamil', code: 'ta-IN', aliases: ['tamil', 'தமிழ்'], greeting: 'தமிழ் மொழிக்கு மாற்றப்பட்டது. உங்களுக்கு எப்படி உதவலாம்?' },
-    { name: 'Kannada', code: 'kn-IN', aliases: ['kannada', 'ಕನ್ನಡ'], greeting: 'ಕನ್ನಡ ಭಾಷೆಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ. ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?' },
-    { name: 'Malayalam', code: 'ml-IN', aliases: ['malayalam', 'മലയാളം'], greeting: 'മലയാളം ഭാഷയിലേക്ക് മാറ്റിയിരിക്കുന്നു. എങ്ങനെ സഹായിക്കാം?' },
-    { name: 'Bengali', code: 'bn-IN', aliases: ['bengali', 'bangla', 'বাংলা'], greeting: 'বাংলা ভাষায় পরিবর্তন করা হয়েছে। আমি আপনাকে কীভাবে সাহায্য করতে পারি?' },
-    { name: 'Marathi', code: 'mr-IN', aliases: ['marathi', 'मराठी'], greeting: 'मराठी भाषेत बदलले आहे. मी तुम्हाला कशी मदत करू शकतो?' },
-    { name: 'Gujarati', code: 'gu-IN', aliases: ['gujarati', 'ગુજરાતી'], greeting: 'ગુજરાતી ભાષામાં બદલાઈ ગયું છે. હું તમને કેવી રીતે મદદ કરી શકું?' },
-    { name: 'Punjabi', code: 'pa-IN', aliases: ['punjabi', 'ਪੰਜਾਬੀ'], greeting: 'ਪੰਜਾਬੀ ਭਾਸ਼ਾ ਵਿੱਚ ਬਦਲ ਦਿੱਤਾ ਗਿਆ ਹੈ। ਮੈਂ ਤੁਹਾਡੀ ਕਿਵੇਂ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?' },
-    { name: 'Urdu', code: 'ur-PK', aliases: ['urdu', 'اردو'], greeting: 'زبان اردو میں تبدیل کر دی گئی ہے۔ میں آپ کی کیا مدد کر سکتا ہوں؟' },
-    { name: 'Odia', code: 'or-IN', aliases: ['odia', 'oriya'] },
-    { name: 'Assamese', code: 'as-IN', aliases: ['assamese'] },
-    { name: 'Sanskrit', code: 'sa-IN', aliases: ['sanskrit'] },
-    { name: 'Nepali', code: 'ne-NP', aliases: ['nepali'] },
-    { name: 'Sinhala', code: 'si-LK', aliases: ['sinhala'] },
-    { name: 'Spanish', code: 'es-ES', aliases: ['spanish', 'espanol', 'español'], greeting: 'He cambiado al español. ¿En qué puedo ayudarte?' },
-    { name: 'French', code: 'fr-FR', aliases: ['french', 'francais', 'français'], greeting: 'Langue changée en français. Comment puis-je vous aider ?' },
-    { name: 'German', code: 'de-DE', aliases: ['german', 'deutsch'], greeting: 'Auf Deutsch umgestellt. Wie kann ich dir helfen?' },
-    { name: 'Japanese', code: 'ja-JP', aliases: ['japanese', 'nihongo', '日本語'], greeting: '日本語に切り替えました。何かお手伝いできますか？' },
-    { name: 'Korean', code: 'ko-KR', aliases: ['korean', 'hangul', '한국어'], greeting: '한국어로 변경되었습니다. 무엇을 도와드릴까요?' },
-    { name: 'Chinese', code: 'zh-CN', aliases: ['chinese', 'mandarin', '中文'], greeting: '已切换为中文。请问有什么可以帮您？' },
-    { name: 'Cantonese', code: 'zh-HK', aliases: ['cantonese'] },
-    { name: 'Arabic', code: 'ar-SA', aliases: ['arabic', 'العربية'], greeting: 'تم التبديل إلى اللغة العربية. كيف يمكنني مساعدتك؟' },
-    { name: 'Russian', code: 'ru-RU', aliases: ['russian', 'русский'], greeting: 'Язык переключён на русский. Чем я могу помочь?' },
-    { name: 'Portuguese', code: 'pt-BR', aliases: ['portuguese', 'portugues'], greeting: 'Idioma alterado para português. Como posso ajudar?' },
-    { name: 'Italian', code: 'it-IT', aliases: ['italian', 'italiano'], greeting: 'Lingua cambiata in italiano. Come posso aiutarti?' },
-    { name: 'Dutch', code: 'nl-NL', aliases: ['dutch', 'nederlands'] },
-    { name: 'Turkish', code: 'tr-TR', aliases: ['turkish', 'turkce'] },
-    { name: 'Thai', code: 'th-TH', aliases: ['thai'] },
-    { name: 'Vietnamese', code: 'vi-VN', aliases: ['vietnamese'] },
-    { name: 'Indonesian', code: 'id-ID', aliases: ['indonesian', 'bahasa indonesia'] },
-    { name: 'Malay', code: 'ms-MY', aliases: ['malay', 'bahasa melayu'] },
-    { name: 'Filipino', code: 'fil-PH', aliases: ['filipino', 'tagalog'] },
-    { name: 'Polish', code: 'pl-PL', aliases: ['polish'] },
-    { name: 'Ukrainian', code: 'uk-UA', aliases: ['ukrainian'] },
-    { name: 'Swedish', code: 'sv-SE', aliases: ['swedish'] },
-    { name: 'Norwegian', code: 'nb-NO', aliases: ['norwegian'] },
-    { name: 'Danish', code: 'da-DK', aliases: ['danish'] },
-    { name: 'Finnish', code: 'fi-FI', aliases: ['finnish'] },
-    { name: 'Greek', code: 'el-GR', aliases: ['greek'] },
-    { name: 'Hebrew', code: 'he-IL', aliases: ['hebrew'] },
-    { name: 'Persian', code: 'fa-IR', aliases: ['persian', 'farsi'] },
-    { name: 'Swahili', code: 'sw-KE', aliases: ['swahili'] },
-    { name: 'Czech', code: 'cs-CZ', aliases: ['czech'] },
-    { name: 'Romanian', code: 'ro-RO', aliases: ['romanian'] },
-    { name: 'Hungarian', code: 'hu-HU', aliases: ['hungarian'] },
-    { name: 'Slovak', code: 'sk-SK', aliases: ['slovak'] },
-    { name: 'Bulgarian', code: 'bg-BG', aliases: ['bulgarian'] },
-    { name: 'Croatian', code: 'hr-HR', aliases: ['croatian'] },
-    { name: 'Serbian', code: 'sr-RS', aliases: ['serbian'] },
-    { name: 'Catalan', code: 'ca-ES', aliases: ['catalan'] },
-    { name: 'Afrikaans', code: 'af-ZA', aliases: ['afrikaans'] },
-    { name: 'Zulu', code: 'zu-ZA', aliases: ['zulu'] },
-    { name: 'Amharic', code: 'am-ET', aliases: ['amharic'] },
-    { name: 'Burmese', code: 'my-MM', aliases: ['burmese', 'myanmar'] },
-    { name: 'Khmer', code: 'km-KH', aliases: ['khmer', 'cambodian'] },
-    { name: 'Kazakh', code: 'kk-KZ', aliases: ['kazakh'] },
-    { name: 'Uzbek', code: 'uz-UZ', aliases: ['uzbek'] },
-    { name: 'Georgian', code: 'ka-GE', aliases: ['georgian'] },
-    { name: 'Icelandic', code: 'is-IS', aliases: ['icelandic'] },
-    { name: 'Irish', code: 'ga-IE', aliases: ['irish'] },
-    { name: 'Latin', code: 'la', aliases: ['latin'] }
+    { name: 'English', label: '🌐 English', code: 'en-IN', tts: 'en', aliases: ['english', 'eng', 'en'], greeting: 'Switched to English. How can I help you?' },
+    { name: 'Telugu', label: '🌐 తెలుగు (Telugu)', code: 'te-IN', tts: 'te', aliases: ['telugu', 'తెలుగు'], greeting: 'తెలుగు భాషలోకి మార్చాను. మీకు ఎలా సహాయం చేయగలను?' },
+    { name: 'Tenglish', label: '🌐 Tenglish', code: 'en-IN', tts: 'en', aliases: ['tenglish', 'telugu english'], greeting: 'Tenglish mode on chesa bro! Cheppu em kavali?' },
+    { name: 'Hindi', label: '🌐 हिन्दी (Hindi)', code: 'hi-IN', tts: 'hi', aliases: ['hindi', 'हिन्दी', 'हिंदी'], greeting: 'मैंने भाषा हिंदी में बदल दी है। मैं आपकी क्या मदद कर सकता हूँ?' },
+    { name: 'Tamil', label: '🌐 தமிழ் (Tamil)', code: 'ta-IN', tts: 'ta', aliases: ['tamil', 'தமிழ்'], greeting: 'தமிழ் மொழிக்கு மாற்றப்பட்டது. உங்களுக்கு எப்படி உதவலாம்?' },
+    { name: 'Kannada', label: '🌐 ಕನ್ನಡ (Kannada)', code: 'kn-IN', tts: 'kn', aliases: ['kannada', 'ಕನ್ನಡ'], greeting: 'ಕನ್ನಡ ಭಾಷೆಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ. ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?' },
+    { name: 'Malayalam', label: '🌐 മലയാളം (Malayalam)', code: 'ml-IN', tts: 'ml', aliases: ['malayalam', 'മലയാളം'], greeting: 'മലയാളം ഭാഷയിലേക്ക് മാറ്റിയിരിക്കുന്നു. എങ്ങനെ സഹായിക്കാം?' },
+    { name: 'Bengali', label: '🌐 বাংলা (Bengali)', code: 'bn-IN', tts: 'bn', aliases: ['bengali', 'bangla', 'বাংলা'], greeting: 'বাংলা ভাষায় পরিবর্তন করা হয়েছে। আমি আপনাকে কীভাবে সাহায্য করতে পারি?' },
+    { name: 'Marathi', label: '🌐 मराठी (Marathi)', code: 'mr-IN', tts: 'mr', aliases: ['marathi', 'मराठी'], greeting: 'मराठी भाषेत बदलले आहे. मी तुम्हाला कशी मदत करू शकतो?' },
+    { name: 'Gujarati', label: '🌐 ગુજરાતી (Gujarati)', code: 'gu-IN', tts: 'gu', aliases: ['gujarati', 'ગુજરાતી'], greeting: 'ગુજરાતી ભાષામાં બદલાઈ ગયું છે. હું તમને કેવી રીતે મદદ કરી શકું?' },
+    { name: 'Punjabi', label: '🌐 ਪੰਜਾਬੀ (Punjabi)', code: 'pa-IN', tts: 'pa', aliases: ['punjabi', 'ਪੰਜਾਬੀ'], greeting: 'ਪੰਜਾਬੀ ਭਾਸ਼ਾ ਵਿੱਚ ਬਦਲ ਦਿੱਤਾ ਗਿਆ ਹੈ। ਮੈਂ ਤੁਹਾਡੀ ਕਿਵੇਂ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?' },
+    { name: 'Urdu', label: '🌐 اردو (Urdu)', code: 'ur-PK', tts: 'ur', aliases: ['urdu', 'اردو'], greeting: 'زبان اردو میں تبدیل کر دی گئی ہے۔ میں آپ کی کیا مدد کر سکتا ہوں؟' },
+    { name: 'Spanish', label: '🌐 Español (Spanish)', code: 'es-ES', tts: 'es', aliases: ['spanish', 'espanol', 'español'], greeting: 'He cambiado al español. ¿En qué puedo ayudarte?' },
+    { name: 'French', label: '🌐 Français (French)', code: 'fr-FR', tts: 'fr', aliases: ['french', 'francais', 'français'], greeting: 'Langue changée en français. Comment puis-je vous aider ?' },
+    { name: 'German', label: '🌐 Deutsch (German)', code: 'de-DE', tts: 'de', aliases: ['german', 'deutsch'], greeting: 'Auf Deutsch umgestellt. Wie kann ich dir helfen?' },
+    { name: 'Japanese', label: '🌐 日本語 (Japanese)', code: 'ja-JP', tts: 'ja', aliases: ['japanese', 'nihongo', '日本語'], greeting: '日本語に切り替えました。何かお手伝いできますか？' },
+    { name: 'Korean', label: '🌐 한국어 (Korean)', code: 'ko-KR', tts: 'ko', aliases: ['korean', 'hangul', '한국어'], greeting: '한국어로 변경되었습니다. 무엇을 도와드릴까요?' },
+    { name: 'Chinese', label: '🌐 中文 (Chinese)', code: 'zh-CN', tts: 'zh-CN', aliases: ['chinese', 'mandarin', '中文'], greeting: '已切换为中文。请问有什么可以帮您？' },
+    { name: 'Arabic', label: '🌐 العربية (Arabic)', code: 'ar-SA', tts: 'ar', aliases: ['arabic', 'العربية'], greeting: 'تم التبديل إلى اللغة العربية. كيف يمكنني مساعدتك؟' },
+    { name: 'Russian', label: '🌐 Русский (Russian)', code: 'ru-RU', tts: 'ru', aliases: ['russian', 'русский'], greeting: 'Язык переключён на русский. Чем я могу помочь?' },
+    { name: 'Portuguese', label: '🌐 Português', code: 'pt-BR', tts: 'pt', aliases: ['portuguese', 'portugues'], greeting: 'Idioma alterado para português. Como posso ajudar?' },
+    { name: 'Italian', label: '🌐 Italiano', code: 'it-IT', tts: 'it', aliases: ['italian', 'italiano'], greeting: 'Lingua cambiata in italiano. Come posso aiutarti?' },
+    { name: 'Odia', code: 'or-IN', tts: 'or', aliases: ['odia', 'oriya'] },
+    { name: 'Assamese', code: 'as-IN', tts: 'as', aliases: ['assamese'] },
+    { name: 'Sanskrit', code: 'sa-IN', tts: 'hi', aliases: ['sanskrit'] },
+    { name: 'Nepali', code: 'ne-NP', tts: 'ne', aliases: ['nepali'] },
+    { name: 'Sinhala', code: 'si-LK', tts: 'si', aliases: ['sinhala'] },
+    { name: 'Dutch', code: 'nl-NL', tts: 'nl', aliases: ['dutch', 'nederlands'] },
+    { name: 'Turkish', code: 'tr-TR', tts: 'tr', aliases: ['turkish', 'turkce'] },
+    { name: 'Thai', code: 'th-TH', tts: 'th', aliases: ['thai'] },
+    { name: 'Vietnamese', code: 'vi-VN', tts: 'vi', aliases: ['vietnamese'] },
+    { name: 'Indonesian', code: 'id-ID', tts: 'id', aliases: ['indonesian', 'bahasa indonesia'] },
+    { name: 'Malay', code: 'ms-MY', tts: 'ms', aliases: ['malay', 'bahasa melayu'] },
+    { name: 'Filipino', code: 'fil-PH', tts: 'tl', aliases: ['filipino', 'tagalog'] },
+    { name: 'Polish', code: 'pl-PL', tts: 'pl', aliases: ['polish'] },
+    { name: 'Ukrainian', code: 'uk-UA', tts: 'uk', aliases: ['ukrainian'] },
+    { name: 'Swedish', code: 'sv-SE', tts: 'sv', aliases: ['swedish'] },
+    { name: 'Norwegian', code: 'nb-NO', tts: 'no', aliases: ['norwegian'] },
+    { name: 'Danish', code: 'da-DK', tts: 'da', aliases: ['danish'] },
+    { name: 'Finnish', code: 'fi-FI', tts: 'fi', aliases: ['finnish'] },
+    { name: 'Greek', code: 'el-GR', tts: 'el', aliases: ['greek'] },
+    { name: 'Hebrew', code: 'he-IL', tts: 'iw', aliases: ['hebrew'] },
+    { name: 'Persian', code: 'fa-IR', tts: 'fa', aliases: ['persian', 'farsi'] },
+    { name: 'Swahili', code: 'sw-KE', tts: 'sw', aliases: ['swahili'] },
+    { name: 'Czech', code: 'cs-CZ', tts: 'cs', aliases: ['czech'] },
+    { name: 'Romanian', code: 'ro-RO', tts: 'ro', aliases: ['romanian'] },
+    { name: 'Hungarian', code: 'hu-HU', tts: 'hu', aliases: ['hungarian'] },
+    { name: 'Slovak', code: 'sk-SK', tts: 'sk', aliases: ['slovak'] },
+    { name: 'Bulgarian', code: 'bg-BG', tts: 'bg', aliases: ['bulgarian'] },
+    { name: 'Croatian', code: 'hr-HR', tts: 'hr', aliases: ['croatian'] },
+    { name: 'Serbian', code: 'sr-RS', tts: 'sr', aliases: ['serbian'] },
+    { name: 'Catalan', code: 'ca-ES', tts: 'ca', aliases: ['catalan'] },
+    { name: 'Afrikaans', code: 'af-ZA', tts: 'af', aliases: ['afrikaans'] },
+    { name: 'Burmese', code: 'my-MM', tts: 'my', aliases: ['burmese', 'myanmar'] },
+    { name: 'Khmer', code: 'km-KH', tts: 'km', aliases: ['khmer', 'cambodian'] },
+    { name: 'Latin', code: 'la', tts: 'la', aliases: ['latin'] }
   ];
 
   const RESERVED_NON_LANGS = new Set([
     'child', 'teen', 'adult', 'standard', 'study', 'bro', 'stage',
-    'panic', 'shield', 'offline', 'online', 'dark', 'light', 'quiz',
+    'panic', 'shield', 'yield', 'offline', 'online', 'dark', 'light', 'quiz',
     'document', 'documents', 'max', 'me', 'you', 'him', 'her', 'us',
     'key', 'model', 'pin', 'backup', 'default', 'normal'
   ]);
@@ -115,46 +106,79 @@
   let flashcardIdx = 0;
   let activeTimerId = null;
 
-  /* ---- Non-Destructive Multilingual TTS Engine (Preserves voice-out.js Orb UI) ---- */
-  function installMultilingualTTS() {
-    if (!('speechSynthesis' in window)) return;
+  /* ---- Detect script inside reply text so Voice matches the exact spoken language ---- */
+  function detectScriptLang(text, fallbackCode) {
+    if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
+    if (/[\u0900-\u097F]/.test(text)) return 'hi';
+    if (/[\u0B80-\u0BFF]/.test(text)) return 'ta';
+    if (/[\u0C80-\u0CFF]/.test(text)) return 'kn';
+    if (/[\u0D00-\u0D7F]/.test(text)) return 'ml';
+    if (/[\u0980-\u09FF]/.test(text)) return 'bn';
+    if (/[\u0A80-\u0AFF]/.test(text)) return 'gu';
+    if (/[\u0A00-\u0A7F]/.test(text)) return 'pa';
+    if (/[\u0600-\u06FF]/.test(text)) return fallbackCode?.startsWith('ur') ? 'ur' : 'ar';
+    if (/[\u3040-\u30FF]/.test(text)) return 'ja';
+    if (/[\uAC00-\uD7AF]/.test(text)) return 'ko';
+    if (/[\u4E00-\u9FFF]/.test(text)) return 'zh-CN';
+    if (/[\u0400-\u04FF]/.test(text)) return 'ru';
 
+    const code = String(fallbackCode || 'en-IN');
+    const matched = WORLD_LANGUAGES.find((l) => l.code.toLowerCase() === code.toLowerCase());
+    if (matched?.tts) return matched.tts;
+    return code.toLowerCase() === 'zh-cn' ? 'zh-CN' : code.split('-')[0].toLowerCase();
+  }
+
+  /* ---- Global Cloud + Local Hybrid TTS (Speaks EVERY World Language on Windows & Android) ---- */
+  function installGlobalTTS() {
     let cachedVoices = [];
     let isSpeakingNow = false;
     let speakRunId = 0;
+    let currentAudio = null;
 
     const refreshVoices = () => {
-      cachedVoices = window.speechSynthesis.getVoices() || [];
+      if ('speechSynthesis' in window) {
+        cachedVoices = window.speechSynthesis.getVoices() || [];
+      }
     };
     refreshVoices();
-    window.speechSynthesis.onvoiceschanged = refreshVoices;
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = refreshVoices;
+    }
 
-    function pickBestVoice(langCode) {
+    function pickNativeVoice(langCode) {
       if (!cachedVoices.length) refreshVoices();
       const target = String(langCode || 'en-IN').toLowerCase();
       const base = target.split('-')[0];
-
-      // 1. Exact match (prefer Google / Natural voices)
       const exact = cachedVoices.filter((v) => v.lang.toLowerCase() === target);
-      if (exact.length) {
-        return exact.find((v) => /google|natural/i.test(v.name)) || exact[0];
-      }
-      // 2. Prefix match (e.g. te-IN matches te, es-ES matches es-MX)
-      const prefix = cachedVoices.filter((v) => v.lang.toLowerCase().startsWith(`${base}-`) || v.lang.toLowerCase() === base);
-      if (prefix.length) {
-        return prefix.find((v) => /google|natural/i.test(v.name)) || prefix[0];
-      }
+      if (exact.length) return exact.find((v) => /google|natural/i.test(v.name)) || exact[0];
+      const prefix = cachedVoices.filter(
+        (v) => v.lang.toLowerCase().startsWith(`${base}-`) || v.lang.toLowerCase() === base
+      );
+      if (prefix.length) return prefix.find((v) => /google|natural/i.test(v.name)) || prefix[0];
       return null;
     }
 
-    function splitIntoChunks(text) {
+    function splitIntoChunks(text, maxLen) {
       const clean = String(text || '').replace(/\s+/g, ' ').trim();
       if (!clean) return [];
       const rawSentences = clean.match(/[^.!?\u0964\u3002\u061f]+[.!?\u0964\u3002\u061f]*\s*/g) || [clean];
       const chunks = [];
       let buf = '';
       for (const s of rawSentences) {
-        if ((buf + s).length > 180 && buf.trim()) {
+        if (s.length > maxLen) {
+          if (buf.trim()) { chunks.push(buf.trim()); buf = ''; }
+          const words = s.split(/\s+/);
+          let wbuf = '';
+          for (const w of words) {
+            if ((wbuf + ' ' + w).trim().length > maxLen && wbuf.trim()) {
+              chunks.push(wbuf.trim());
+              wbuf = w;
+            } else {
+              wbuf = (wbuf + ' ' + w).trim();
+            }
+          }
+          if (wbuf.trim()) chunks.push(wbuf.trim());
+        } else if ((buf + s).length > maxLen && buf.trim()) {
           chunks.push(buf.trim());
           buf = s;
         } else {
@@ -167,64 +191,118 @@
 
     const origStop = window.MAX_VOICE?.stop?.bind(window.MAX_VOICE);
 
+    function finishSpeaking() {
+      isSpeakingNow = false;
+      currentAudio = null;
+      if (!window.MAX_VOICE_IN?.isActive?.()) {
+        window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
+      }
+    }
+
     function stopAll() {
       speakRunId += 1;
       isSpeakingNow = false;
-      try { window.speechSynthesis.cancel(); } catch (_) {}
+      if (currentAudio) {
+        try {
+          currentAudio.onended = null;
+          currentAudio.onerror = null;
+          currentAudio.pause();
+          currentAudio.src = '';
+        } catch (_) {}
+        currentAudio = null;
+      }
+      if ('speechSynthesis' in window) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
       try { origStop?.(); } catch (_) {}
       if (!window.MAX_VOICE_IN?.isActive?.()) {
         window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
       }
     }
 
-    function speakMultilingual(text, forcedLangCode) {
+    function speakViaBrowserTTS(chunks, langCode, runId) {
+      if (!('speechSynthesis' in window)) {
+        finishSpeaking();
+        return;
+      }
+      const voice = pickNativeVoice(langCode);
+      const next = (idx) => {
+        if (runId !== speakRunId) return;
+        if (idx >= chunks.length) { finishSpeaking(); return; }
+        const utter = new SpeechSynthesisUtterance(chunks[idx]);
+        utter.lang = voice ? voice.lang : langCode;
+        if (voice) utter.voice = voice;
+        utter.rate = 1.0;
+        utter.onend = () => next(idx + 1);
+        utter.onerror = () => next(idx + 1);
+        try { window.speechSynthesis.speak(utter); } catch (_) { finishSpeaking(); }
+      };
+      next(0);
+    }
+
+    function speakViaCloudAudio(chunks, ttsLang, fallbackLangCode, runId) {
+      const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+      if (!proxyBase || !navigator.onLine) {
+        speakViaBrowserTTS(chunks, fallbackLangCode, runId);
+        return;
+      }
+
+      const playNext = (idx) => {
+        if (runId !== speakRunId) return;
+        if (idx >= chunks.length) { finishSpeaking(); return; }
+
+        const audioUrl = `${proxyBase}/tts?tl=${encodeURIComponent(ttsLang)}&q=${encodeURIComponent(chunks[idx])}`;
+        const audio = new Audio(audioUrl);
+        currentAudio = audio;
+
+        audio.onended = () => playNext(idx + 1);
+        audio.onerror = () => {
+          // Graceful fallback to local TTS if cloud audio fails
+          if (runId !== speakRunId) return;
+          speakViaBrowserTTS(chunks.slice(idx), fallbackLangCode, runId);
+        };
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            if (runId !== speakRunId) return;
+            speakViaBrowserTTS(chunks.slice(idx), fallbackLangCode, runId);
+          });
+        }
+      };
+
+      playNext(0);
+    }
+
+    function speakGlobal(text, forcedLangCode) {
       const clean = String(text || '').trim();
       if (!clean) return;
 
       stopAll();
       const runId = speakRunId;
-      const lang = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
-      const langCode = forcedLangCode || lang.code || 'en-IN';
-      const voice = pickBestVoice(langCode);
-      const chunks = splitIntoChunks(clean);
+      const saved = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
+      const langCode = forcedLangCode || saved.code || 'en-IN';
+      const ttsLang = detectScriptLang(clean, langCode);
+      const chunks = splitIntoChunks(clean, 165);
       if (!chunks.length) return;
 
       isSpeakingNow = true;
       window.MAX_UI?.setState('speaking');
 
-      const speakNext = (idx) => {
-        if (runId !== speakRunId) return;
-        if (idx >= chunks.length) {
-          isSpeakingNow = false;
-          if (!window.MAX_VOICE_IN?.isActive?.()) {
-            window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
-          }
-          return;
-        }
-
-        const utter = new SpeechSynthesisUtterance(chunks[idx]);
-        utter.lang = voice ? voice.lang : langCode;
-        if (voice) utter.voice = voice;
-        utter.rate = 1.0;
-        utter.pitch = 1.0;
-        utter.onend = () => speakNext(idx + 1);
-        utter.onerror = () => speakNext(idx + 1);
-
-        try {
-          window.speechSynthesis.speak(utter);
-        } catch (_) {
-          isSpeakingNow = false;
-          window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
-        }
-      };
-
-      speakNext(0);
+      // Use Cloud Neural/Standard TTS for ALL non-English languages (fixes silent Windows TTS!)
+      // Use fast native OS voice for English (offline-capable)
+      const isEnglish = ttsLang === 'en';
+      if (isEnglish && pickNativeVoice(langCode)) {
+        speakViaBrowserTTS(chunks, langCode, runId);
+      } else {
+        speakViaCloudAudio(chunks, ttsLang, langCode, runId);
+      }
     }
 
     window.MAX_VOICE = Object.assign(window.MAX_VOICE || {}, {
-      speak: speakMultilingual,
+      speak: speakGlobal,
       stop: stopAll,
-      isSpeaking: () => isSpeakingNow || window.speechSynthesis.speaking
+      isSpeaking: () => isSpeakingNow || (window.speechSynthesis && window.speechSynthesis.speaking)
     });
   }
 
@@ -232,6 +310,60 @@
     if (!text) return;
     window.MAX_UI?.addMessage(sender || 'max', text);
     window.MAX_VOICE?.speak(text, forcedLangCode);
+  }
+
+  /* ---- Inject Sleek Language Dropdown Pill right into Top Bar ---- */
+  function injectLanguagePicker() {
+    if (document.getElementById('max-lang-picker')) return;
+    const anchor = document.getElementById('active-mode-chip') || document.getElementById('mood-selector');
+    if (!anchor || !anchor.parentElement) return;
+
+    const select = document.createElement('select');
+    select.id = 'max-lang-picker';
+    select.title = 'Switch M.A.X. Language (Voice + AI + Mic)';
+    select.setAttribute('aria-label', 'Select AI Language');
+    select.style.cssText = [
+      'appearance: none',
+      '-webkit-appearance: none',
+      'background: rgba(10, 26, 46, 0.88)',
+      'color: #d9f6ff',
+      'border: 1px solid rgba(86, 204, 242, 0.38)',
+      'border-radius: 999px',
+      'padding: 5px 12px',
+      'font-size: 12px',
+      'font-weight: 600',
+      'letter-spacing: 0.3px',
+      'cursor: pointer',
+      'outline: none',
+      'backdrop-filter: blur(12px)',
+      'margin-right: 6px'
+    ].join(';');
+
+    const featured = WORLD_LANGUAGES.filter((l) => l.label);
+    featured.forEach((lang) => {
+      const opt = document.createElement('option');
+      opt.value = `${lang.name}|${lang.code}`;
+      opt.dataset.name = lang.name;
+      opt.textContent = lang.label;
+      opt.style.background = '#071423';
+      opt.style.color = '#e6f7ff';
+      select.appendChild(opt);
+    });
+
+    const saved = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
+    const initOpt = Array.from(select.options).find(
+      (o) => o.dataset.name.toLowerCase() === saved.name.toLowerCase()
+    );
+    if (initOpt) select.value = initOpt.value;
+
+    select.addEventListener('change', () => {
+      const [name, code] = select.value.split('|');
+      const info = WORLD_LANGUAGES.find((l) => l.name === name);
+      window.MAX_AI?.setLanguage(name, code);
+      say(info?.greeting || `Switched to ${name}.`, 'max', code);
+    });
+
+    anchor.parentElement.insertBefore(select, anchor);
   }
 
   /* ---- Language Switch Command Matcher (Works for EVERY World Language) ---- */
@@ -243,14 +375,11 @@
     }
 
     let candidate = '';
-
-    // Patterns: "change to telugu", "chnage language to hindi", "talk to japanese", "speak in spanish"
     const p1 = lower.match(
       /^(?:please\s+)?(?:change|chnage|switch|set|convert|talk|speak|reply|respond|chat)\s+(?:my\s+)?(?:language\s+)?(?:to|in|into|with)?\s*([a-z\u00C0-\u024F\u0900-\u0D7F\u3000-\u9FFF\uAC00-\uD7AF\u0600-\u06FF\s-]{2,28}?)(?:\s+language|\s+mode)?$/i
     );
     if (p1) candidate = p1[1].trim();
 
-    // Regional / Tenglish / Hinglish patterns: "telugu lo matladu", "hindi mein baat karo", "tamil la pesu"
     if (!candidate) {
       const p2 = lower.match(
         /^([a-z\u00C0-\u024F\u0900-\u0D7F\s-]{2,24}?)\s+(?:lo\s+(?:matladu|matladandi|cheppu|cheppandi|talk|speak)|mein\s+(?:baat\s+karo|bolo|batao)|me\s+(?:baat\s+karo|bolo)|la\s+(?:pesu|pesunga)|language)$/i
@@ -258,7 +387,6 @@
       if (p2) candidate = p2[1].trim();
     }
 
-    // Exact "<language> mode" only if it's a known language (e.g., "tenglish mode", "telugu mode")
     if (!candidate) {
       const p3 = lower.match(/^([a-z\s-]{3,20})\s+mode$/i);
       if (p3) {
@@ -269,24 +397,43 @@
 
     if (!candidate) return null;
 
-    // Strip helper filler words
     candidate = candidate.replace(/^(?:the|a|an|my|in|to|language)\s+/i, '').trim();
     if (!candidate || RESERVED_NON_LANGS.has(candidate)) return null;
 
-    // 1. Exact alias match in 60+ World Languages table
     const found = WORLD_LANGUAGES.find(
       (l) => l.name.toLowerCase() === candidate || l.aliases.includes(candidate)
     );
     if (found) return found;
 
-    // 2. Dynamic support for ANY other world language (e.g., "talk in Bhojpuri", "change to Esperanto")
     const isExplicitLangCommand = /\b(language|change|chnage|switch|speak\s+in|talk\s+in|talk\s+to)\b/i.test(lower);
     if (isExplicitLangCommand && /^[a-zA-Z\s-]{3,22}$/.test(candidate) && candidate.split(/\s+/).length <= 2) {
       const titleName = candidate.replace(/\b\w/g, (c) => c.toUpperCase());
-      return { name: titleName, code: 'en-US', greeting: '' };
+      return { name: titleName, code: 'en-US', tts: 'en', greeting: '' };
     }
 
     return null;
+  }
+
+  function localizedShieldReply(isOn) {
+    const langName = (window.MAX_AI?.getLanguage?.()?.name || 'English').toLowerCase();
+    if (langName === 'telugu') {
+      return isOn
+        ? 'ఏఐ షీల్డ్ మోడ్ ఆన్ చేశాను. మీ సెషన్ ఇప్పుడు సురక్షితంగా ఉంది.'
+        : 'ఏఐ షీల్డ్ మోడ్ ఆఫ్ చేశాను.';
+    }
+    if (langName === 'tenglish') {
+      return isOn
+        ? 'AI Shield Mode on chesa bro! Session safe ga undhi.'
+        : 'AI Shield Mode off chesa bro.';
+    }
+    if (langName === 'hindi') {
+      return isOn
+        ? 'एआई शील्ड मोड चालू कर दिया गया है। आपका सेशन अब सुरक्षित है।'
+        : 'एआई शील्ड मोड बंद कर दिया गया है।';
+    }
+    return isOn
+      ? 'AI Shield Mode active. Session theme shifted to Emerald.'
+      : 'AI Shield Mode deactivated.';
   }
 
   function safeCalculate(raw) {
@@ -483,32 +630,32 @@
     if (keyMatch) {
       window.MAX_AI?.setApiKey(keyMatch[1]);
       window.MAX_UI?.addMessage('max', 'API key saved safely on this device.');
-      window.MAX_VOICE?.speak('API key saved safely.');
+      window.MAX_VOICE?.speak('API key saved safely.', 'en-IN');
       return;
     }
     const backupMatch = cleanText.match(/^set\s+backup\s+(\S+)$/i);
     if (backupMatch) {
       const res = window.MAX_AI?.addBackupKey(backupMatch[1]);
-      say(res?.message || 'Backup key handler unavailable.', res?.ok ? 'max' : 'alert');
+      say(res?.message || 'Backup key handler unavailable.', res?.ok ? 'max' : 'alert', 'en-IN');
       return;
     }
     if (lower === 'show keys') {
-      say(window.MAX_AI?.getKeySummary?.() || 'No keys saved.');
+      say(window.MAX_AI?.getKeySummary?.() || 'No keys saved.', 'max', 'en-IN');
       return;
     }
     if (lower === 'clear key') {
       window.MAX_AI?.clearApiKey();
-      say('Local API keys cleared. Global Cloud Proxy remains active.');
+      say('Local API keys cleared. Global Cloud Proxy remains active.', 'max', 'en-IN');
       return;
     }
     const modelMatch = cleanText.match(/^set\s+model\s+(\S+)$/i);
     if (modelMatch) {
       window.MAX_AI?.setModel(modelMatch[1]);
-      say(`AI model updated to ${modelMatch[1]}.`);
+      say(`AI model updated to ${modelMatch[1]}.`, 'max', 'en-IN');
       return;
     }
     if (lower === 'show model') {
-      say(`Active AI model is ${window.MAX_AI?.getModel?.() || 'not set'}.`);
+      say(`Active AI model is ${window.MAX_AI?.getModel?.() || 'not set'}.`, 'max', 'en-IN');
       return;
     }
 
@@ -517,7 +664,7 @@
       window.MAX_UI?.addMessage('user', 'check password [HIDDEN]');
       const res = window.MAX_SHIELD.checkPasswordStrength(pwMatch[1]);
       const tipStr = res.tips.length ? ` Tips: ${res.tips.join(' ')}` : ' Great password hygiene.';
-      say(`Offline password audit: ${res.rating}, entropy ${res.entropy} bits, estimated crack time ${res.crackTime}.${tipStr}`);
+      say(`Offline password audit: ${res.rating}, entropy ${res.entropy} bits, estimated crack time ${res.crackTime}.${tipStr}`, 'max', 'en-IN');
       return;
     }
 
@@ -525,7 +672,7 @@
     if (setPinMatch) {
       window.MAX_UI?.addMessage('user', 'set pin ••••');
       const res = await window.MAX_AGE_POLICY?.setPin(setPinMatch[1], setPinMatch[2]);
-      say(res?.message || 'Age policy module not loaded.', res?.ok ? 'max' : 'alert');
+      say(res?.message || 'Age policy module not loaded.', res?.ok ? 'max' : 'alert', 'en-IN');
       return;
     }
 
@@ -534,18 +681,18 @@
       const targetTier = modePinMatch[1].toLowerCase() === 'standard' ? 'adult' : modePinMatch[1].toLowerCase();
       window.MAX_UI?.addMessage('user', modePinMatch[2] ? `${targetTier} mode ••••` : `${targetTier} mode`);
       if (!window.MAX_AGE_POLICY) {
-        say('Add age-policy.js to index.html to enable Age Policy tiers.', 'alert');
+        say('Add age-policy.js to index.html to enable Age Policy tiers.', 'alert', 'en-IN');
         return;
       }
       const res = await window.MAX_AGE_POLICY.setTier(targetTier, modePinMatch[2]);
       if (res.needsPin) {
         window.MAX_AGE_POLICY.verifyPinPrompt(`Enter PIN to switch to ${targetTier.toUpperCase()} mode.`, async (pin) => {
           const r = await window.MAX_AGE_POLICY.setTier(targetTier, pin);
-          say(r.message, r.ok ? 'max' : 'alert');
+          say(r.message, r.ok ? 'max' : 'alert', 'en-IN');
         });
         return;
       }
-      say(res.message, res.ok ? 'max' : 'alert');
+      say(res.message, res.ok ? 'max' : 'alert', 'en-IN');
       return;
     }
 
@@ -553,42 +700,50 @@
     const preScrub = window.MAX_SHIELD?.scrubPrivacy(cleanText) || { cleanText, scrubbedCount: 0 };
     window.MAX_UI?.addMessage('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
 
-    // Panic Lockdown
-    if (lower.includes('lockdown') || lower.includes('panic mode') || lower === 'panic') {
+    // Panic Lockdown (English + Telugu + Hindi)
+    if (lower.includes('lockdown') || lower.includes('panic mode') || lower === 'panic' || /లాక్.?డౌన్|लॉकडाउन/.test(cleanText)) {
       window.MAX_SHIELD?.triggerLockdown();
       return;
     }
 
-    // Age Policy & Current Language status
+    // Age Policy & Language Status
     if (lower.includes('age policy') || lower === 'current mode') {
       const tier = window.MAX_AGE_POLICY?.getTier?.() || 'adult';
       const locked = window.MAX_AGE_POLICY?.isShieldLocked?.() ? 'locked ON' : 'toggleable';
-      say(`Active safety tier is ${tier.toUpperCase()}. AI Shield is ${locked}.`);
+      say(`Active safety tier is ${tier.toUpperCase()}. AI Shield is ${locked}.`, 'max', 'en-IN');
       return;
     }
     if (lower === 'current language' || lower === 'show language' || lower === 'which language') {
       const lang = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
-      say(`Active language is ${lang.name} (${lang.code}). Say "talk in Telugu", "change to Hindi", or any world language to switch.`);
+      say(`Active language is ${lang.name} (${lang.code}). Use the top language dropdown or say "talk in Telugu".`, 'max', 'en-IN');
       return;
     }
 
-    // Shield Mode & Persona Mood commands
-    const mentionsShield = lower.includes('shield');
-    if (mentionsShield && /\b(off|deactivate|disable)\b/.test(lower)) {
+    // Smart Multilingual + Speech-Correction Shield Mode Switcher
+    const mentionsShield =
+      /\b(?:shield|sheild|shild|sealed|sheeld)\b/i.test(lower) ||
+      /(?:షీల్డ్|శీల్డ్|शील्ड|ஷீல்ட்|ಶೀಲ್ಡ್|ഷീൽഡ്)/.test(cleanText) ||
+      /\b(?:yield|field)\s+mode\b/i.test(lower);
+    const wantsOff = /\b(?:off|deactivate|disable|stop|band|close|aapey|aapu)\b|ఆఫ్|ఆపేయ్|ऑफ|बंद/i.test(cleanText);
+    const wantsOn = /\b(?:on|activate|enable|start|launch|open|turn\s+on|chey|cheyi|cheyyi|pettu|pettandi|chalu)\b|ఆన్|చెయ్|చేయండి|పెట్టు|ऑन|चालू/i.test(cleanText);
+
+    if (mentionsShield && wantsOff) {
       const ok = window.MAX_SHIELD?.setActive(false);
-      if (ok) say('AI Shield Mode deactivated.');
+      if (ok) say(localizedShieldReply(false));
       return;
     }
-    if (mentionsShield && /\b(on|activate|enable|start)\b/.test(lower)) {
+    if (mentionsShield && (wantsOn || lower === 'shield' || lower === 'shield mode')) {
       window.MAX_SHIELD?.setActive(true);
-      say('AI Shield Mode active. Session theme shifted to Emerald.');
+      say(localizedShieldReply(true));
       return;
     }
-    if (lower === 'study mode' || lower === 'switch to study mode') { switchMood('study'); return; }
-    if (lower === 'bro mode' || lower === 'switch to bro mode') { switchMood('bro'); return; }
-    if (lower === 'stage mode' || lower === 'switch to stage mode') { switchMood('stage'); return; }
 
-    // Global World-Language Switcher (e.g., "talk in Telugu", "change to Japanese", "Hindi lo matladu")
+    // Persona Mood commands (English + Tenglish)
+    if (/\bstudy\s+mode\b/i.test(lower)) { switchMood('study'); return; }
+    if (/\bbro\s+mode\b/i.test(lower)) { switchMood('bro'); return; }
+    if (/\bstage\s+mode\b/i.test(lower)) { switchMood('stage'); return; }
+
+    // Global World-Language Switcher
     const targetLang = matchLanguageSwitch(cleanText);
     if (targetLang) {
       window.MAX_AI?.setLanguage(targetLang.name, targetLang.code);
@@ -716,9 +871,9 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    installMultilingualTTS();
+    installGlobalTTS();
+    injectLanguagePicker();
 
-    // Restore saved language into Voice Input immediately
     const savedLang = window.MAX_AI?.getLanguage?.();
     if (savedLang?.code) {
       window.MAX_VOICE_IN?.setLang?.(savedLang.code);
@@ -734,7 +889,6 @@
       window.MAX_VOICE_IN?.toggle();
     });
 
-    // Also let users tap the big glowing center Orb directly to talk
     const orbTarget = document.querySelector('#orb-canvas, .orb-core, .orb-stage');
     if (orbTarget && orbTarget !== micBtn) {
       orbTarget.style.cursor = 'pointer';
@@ -778,6 +932,6 @@
       handleInput(transcript, source);
     });
 
-    window.MAX_UI?.addAuditLog(`M.A.X. v2.1 Multilingual Voice Router ready (${savedLang?.name || 'English'}).`, 'safe');
+    window.MAX_UI?.addAuditLog(`M.A.X. v2.2 Multilingual Voice + Cloud TTS ready (${savedLang?.name || 'English'}).`, 'safe');
   });
 })();

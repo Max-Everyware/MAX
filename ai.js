@@ -1,4 +1,4 @@
-/* M.A.X. v2.1 — Global Zero-Setup Multilingual AI Brain (Cloudflare Auto-Proxy + World Language Lock) */
+/* M.A.X. v2.2 — Global Zero-Setup Multilingual AI Brain (Cloudflare Auto-Proxy + World Language Lock) */
 
 (function () {
   'use strict';
@@ -41,6 +41,10 @@
     return /^https:\/\/.+/i.test(GLOBAL_PROXY_URL) && !GLOBAL_PROXY_URL.includes('PASTE_YOUR');
   }
 
+  function getProxyUrl() {
+    return isProxyConfigured() ? GLOBAL_PROXY_URL.replace(/\/+$/, '') : '';
+  }
+
   function getLanguage() {
     return {
       name: safeGet(LANG_NAME_STORAGE) || 'English',
@@ -53,10 +57,16 @@
     const cleanCode = String(code || 'en-IN').trim();
     safeSet(LANG_NAME_STORAGE, cleanName);
     safeSet(LANG_CODE_STORAGE, cleanCode);
-    // Clear history & cache so AI immediately commits 100% to the new language
     history = [];
     replyCache.clear();
     window.MAX_VOICE_IN?.setLang?.(cleanCode);
+    const picker = document.getElementById('max-lang-picker');
+    if (picker) {
+      const opt = Array.from(picker.options).find(
+        (o) => o.dataset.name?.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (opt) picker.value = opt.value;
+    }
     window.MAX_UI?.addAuditLog(`Language switched to ${cleanName} (${cleanCode}).`, 'safe');
     return { name: cleanName, code: cleanCode };
   }
@@ -144,7 +154,7 @@
   function getKeySummary() {
     const lang = getLanguage();
     const parts = [`Active Language: ${lang.name} (${lang.code})`];
-    if (isProxyConfigured()) parts.push('Global Auto-Proxy: ACTIVE');
+    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Cloud Voice: ACTIVE');
     getAllLocalKeys().forEach((k, idx) => {
       parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
     });
@@ -178,19 +188,20 @@
 
     let langRule = '';
     if (lang.name.toLowerCase() === 'tenglish') {
-      langRule = 'STRICT LANGUAGE LOCK: Reply ONLY in natural conversational Tenglish (Telugu written in English letters mixed with simple everyday English).';
+      langRule = 'STRICT LANGUAGE LOCK: Reply ONLY in natural conversational Tenglish (Telugu written in English letters mixed with simple English).';
     } else if (lang.name.toLowerCase() !== 'english') {
-      langRule = `STRICT LANGUAGE LOCK: You MUST reply 100% in ${lang.name} language ONLY using its natural native script so Text-to-Speech pronounces it accurately. Do NOT reply in English (except programming code syntax if code is explicitly requested).`;
+      langRule = `STRICT LANGUAGE LOCK: Reply 100% in ${lang.name} ONLY using its natural native script so Text-to-Speech pronounces it properly. Do NOT switch to English (except programming code syntax when code is explicitly asked).`;
     } else {
-      langRule = 'Reply in clear English. If the user writes in another language without switching, match their language naturally.';
+      langRule = 'Reply in clear English. If the user writes in Telugu, Hindi, Tenglish, or any other language, reply naturally in that same language.';
     }
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a multilingual general-purpose voice AI assistant. Answer any global or local question directly and accurately.`,
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Study/Bro/Stage modes, Offline Docs, Quiz Battle, and World Language support.`,
+      'If a short voice input looks garbled or unclear (e.g., 2 random words from speech recognition), do NOT guess random websites like Microsoft Word or stock trading; politely ask the user to repeat clearly in 1 short sentence.',
       persona,
       langRule,
       ageRule,
-      'Reply in 2 to 4 crisp plain spoken sentences without markdown formatting (no ** or bullet stars) so Text-to-Speech reads cleanly. If user explicitly asks for programming code, give the complete working code cleanly.'
+      'Reply in 2 to 3 crisp plain spoken sentences without markdown formatting so Text-to-Speech reads cleanly.'
     ]
       .filter(Boolean)
       .join(' ');
@@ -332,6 +343,7 @@
 
   window.MAX_AI = {
     hasKey,
+    getProxyUrl,
     setApiKey,
     addBackupKey,
     clearApiKey,
