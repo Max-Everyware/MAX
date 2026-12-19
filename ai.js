@@ -1,13 +1,16 @@
-/* M.A.X. v2.0 — Rate-Limit-Proof Multi-Provider AI Brain (Groq 3-Model Rotation + Failover + Cache) */
+/* M.A.X. v2.0 — Global Zero-Setup AI Brain (Cloudflare Auto-Proxy + Local Key Backup + Cache) */
 
 (function () {
   'use strict';
 
+  // Your live Cloudflare Worker URL (Safe to push to GitHub — zero keys here!)
+  const GLOBAL_PROXY_URL = 'https://max-ai-proxy.purnasekhar948.workers.dev';
+
   const PRIMARY_KEY_STORAGE = 'MAX_GEMINI_API_KEY';
   const BACKUP_KEYS_STORAGE = 'MAX_BACKUP_API_KEYS';
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
-  const MAX_HISTORY_TURNS = 4; // Keeps TPM low so rate limits don't trip
-  const CACHE_TTL_MS = 10 * 60 * 1000; // 10 min cache for repeated demo prompts
+  const MAX_HISTORY_TURNS = 4;
+  const CACHE_TTL_MS = 10 * 60 * 1000;
 
   const GROQ_FREE_MODELS = [
     'openai/gpt-oss-20b',
@@ -17,8 +20,7 @@
 
   let history = [];
   let inFlight = false;
-  let cooldownMap = new Map(); // key:model -> timestamp until which it's cooling down
-  let replyCache = new Map();  // normalized prompt + mood -> { text, ts }
+  let replyCache = new Map();
 
   const DEFAULT_PERSONAS = {
     study: 'You are a smart general-purpose AI assistant and study tutor. Answer clearly in simple English (or light Tenglish if the user uses Tenglish).',
@@ -34,19 +36,16 @@
     try { localStorage.setItem(key, val); return true; } catch (_) { return false; }
   }
 
+  function isProxyConfigured() {
+    return /^https:\/\/.+/i.test(GLOBAL_PROXY_URL) && !GLOBAL_PROXY_URL.includes('PASTE_YOUR');
+  }
+
   function detectProvider(apiKey) {
     const k = String(apiKey || '').trim();
     if (/^gsk_/i.test(k)) return 'groq';
     if (/^sk-or-/i.test(k)) return 'openrouter';
     if (/^nvapi-/i.test(k)) return 'nvidia_unsupported';
-    if (/^AIza/i.test(k)) return 'gemini';
     return 'gemini';
-  }
-
-  function defaultModelFor(provider) {
-    if (provider === 'groq') return GROQ_FREE_MODELS[0];
-    if (provider === 'openrouter') return 'openrouter/free';
-    return window.MAX_CONFIG?.model || 'gemini-flash-latest';
   }
 
   function getBackupKeys() {
@@ -58,19 +57,18 @@
     }
   }
 
-  function getAllKeys() {
+  function getAllLocalKeys() {
     const primary = safeGet(PRIMARY_KEY_STORAGE).trim();
-    const backups = getBackupKeys();
     const list = [];
     if (primary) list.push(primary);
-    for (const b of backups) {
+    for (const b of getBackupKeys()) {
       if (b && !list.includes(b)) list.push(b);
     }
     return list;
   }
 
   function hasKey() {
-    return getAllKeys().length > 0;
+    return isProxyConfigured() || getAllLocalKeys().length > 0;
   }
 
   function setApiKey(key) {
@@ -78,13 +76,11 @@
     if (!clean) return false;
     const provider = detectProvider(clean);
     if (provider === 'nvidia_unsupported') {
-      window.MAX_UI?.addAuditLog('NVIDIA nvapi- keys are blocked by browser CORS. Use Groq (gsk_) or OpenRouter (sk-or-).', 'danger');
+      window.MAX_UI?.addAuditLog('NVIDIA nvapi- keys are blocked by browser CORS.', 'danger');
       return false;
     }
     safeSet(PRIMARY_KEY_STORAGE, clean);
-    try { localStorage.removeItem(MODEL_STORAGE); } catch (_) {}
-    cooldownMap.clear();
-    window.MAX_UI?.addAuditLog(`Primary AI key saved (${provider.toUpperCase()} — ${defaultModelFor(provider)}).`, 'safe');
+    window.MAX_UI?.addAuditLog(`Local fallback key saved (${provider.toUpperCase()}).`, 'safe');
     return true;
   }
 
@@ -93,16 +89,14 @@
     if (!clean) return { ok: false, message: 'Provide a valid backup API key.' };
     const provider = detectProvider(clean);
     if (provider === 'nvidia_unsupported') {
-      return { ok: false, message: 'NVIDIA nvapi- keys are blocked by browser CORS. Use Groq (gsk_), OpenRouter (sk-or-), or Gemini (AIza).' };
+      return { ok: false, message: 'NVIDIA nvapi- keys are blocked by browser CORS.' };
     }
     const backups = getBackupKeys();
     if (!backups.includes(clean)) {
       backups.push(clean);
       safeSet(BACKUP_KEYS_STORAGE, JSON.stringify(backups));
     }
-    cooldownMap.clear();
-    window.MAX_UI?.addAuditLog(`Added ${provider.toUpperCase()} backup key (#${backups.length}).`, 'safe');
-    return { ok: true, message: `Backup key saved (${provider.toUpperCase()}). Total active keys: ${getAllKeys().length}.` };
+    return { ok: true, message: `Backup key saved (${provider.toUpperCase()}).` };
   }
 
   function clearApiKey() {
@@ -111,33 +105,29 @@
       localStorage.removeItem(BACKUP_KEYS_STORAGE);
       localStorage.removeItem(MODEL_STORAGE);
     } catch (_) {}
-    cooldownMap.clear();
     replyCache.clear();
-    window.MAX_UI?.addAuditLog('All saved AI keys cleared from local storage.', 'warn');
+    window.MAX_UI?.addAuditLog('Local browser keys cleared. Global Cloud Proxy remains active.', 'safe');
   }
 
   function getModel() {
-    const override = safeGet(MODEL_STORAGE).trim();
-    if (override) return override;
-    const primary = safeGet(PRIMARY_KEY_STORAGE).trim();
-    return defaultModelFor(detectProvider(primary));
+    return safeGet(MODEL_STORAGE).trim() || (isProxyConfigured() ? 'M.A.X. Global Auto-Cloud' : GROQ_FREE_MODELS[0]);
   }
 
   function setModel(modelName) {
-    const clean = String(modelName || '').trim().replace(/^models\//i, '');
+    const clean = String(modelName || '').trim();
     if (!clean) return false;
     safeSet(MODEL_STORAGE, clean);
-    cooldownMap.clear();
-    window.MAX_UI?.addAuditLog(`AI model override set to ${clean}.`, 'safe');
     return true;
   }
 
   function getKeySummary() {
-    const keys = getAllKeys();
-    if (!keys.length) return 'No API keys configured yet.';
-    return keys
-      .map((k, idx) => `${idx === 0 ? 'Primary' : `Backup ${idx}`}: ${detectProvider(k).toUpperCase()} (${k.slice(0, 6)}...)`)
-      .join(' | ');
+    const parts = [];
+    if (isProxyConfigured()) parts.push('Global Auto-Proxy: ACTIVE (Zero Setup)');
+    const localKeys = getAllLocalKeys();
+    localKeys.forEach((k, idx) => {
+      parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
+    });
+    return parts.length ? parts.join(' | ') : 'No AI backend configured yet.';
   }
 
   function clearHistory() {
@@ -169,33 +159,8 @@
       .join(' ');
   }
 
-  function isCoolingDown(slotId) {
-    const until = cooldownMap.get(slotId) || 0;
-    return Date.now() < until;
-  }
-
-  function markCooldown(slotId, seconds) {
-    const secs = Math.max(15, Math.min(300, Number(seconds) || 65));
-    cooldownMap.set(slotId, Date.now() + secs * 1000);
-  }
-
-  /* ---- OpenAI-Compatible Call (Groq & OpenRouter) ---- */
-  async function callOpenAICompat(provider, apiKey, model, userText) {
-    const url =
-      provider === 'groq'
-        ? 'https://api.groq.com/openai/v1/chat/completions'
-        : 'https://openrouter.ai/api/v1/chat/completions';
-
-    const headers = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`
-    };
-
-    if (provider === 'openrouter') {
-      headers['HTTP-Referer'] = window.location.origin || 'https://max-everyware.github.io';
-      headers['X-Title'] = 'M.A.X. Voice Assistant';
-    }
-
+  /* Primary Path: Zero-Setup Global Cloudflare Worker */
+  async function callGlobalProxy(userText) {
     const messages = [
       { role: 'system', content: buildSystemInstruction() },
       ...history.map((h) => ({ role: h.role, content: h.text })),
@@ -203,110 +168,57 @@
     ];
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
 
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          model,
-          messages,
-          temperature: 0.65,
-          max_tokens: 1024
-        })
-      });
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        const retryAfter = parseInt(res.headers.get('retry-after') || '0', 10) || 65;
-        let detail = `HTTP ${res.status}`;
-        try {
-          const j = await res.json();
-          if (j?.error?.message) detail = `${res.status}: ${j.error.message.slice(0, 85)}`;
-        } catch (_) {}
-        return { ok: false, status: res.status, retryAfter, error: detail };
-      }
-
-      const data = await res.json();
-      const raw = data?.choices?.[0]?.message?.content || '';
-      const text = cleanSpokenOutput(raw);
-      if (!text) return { ok: false, status: 500, retryAfter: 30, error: 'Empty model reply' };
-      return { ok: true, text, usedModel: data?.model || model };
-    } catch (err) {
-      clearTimeout(timeoutId);
-      const msg = err?.name === 'AbortError' ? 'Timeout (18s)' : err?.message || 'Network error';
-      return { ok: false, status: 0, retryAfter: 20, error: msg };
-    }
-  }
-
-  /* ---- Single-Shot Gemini Call (No hidden retries that burn quota) ---- */
-  async function callGemini(apiKey, model, userText) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const contents = [
-      ...history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] })),
-      { role: 'user', parts: [{ text: userText }] }
-    ];
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-    try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(GLOBAL_PROXY_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
-          contents,
-          generationConfig: { temperature: 0.65, maxOutputTokens: 1024 }
-        })
+        body: JSON.stringify({ messages })
       });
       clearTimeout(timeoutId);
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        let detail = `HTTP ${res.status}`;
-        try {
-          const j = await res.json();
-          if (j?.error?.message) detail = `${res.status}: ${j.error.message.slice(0, 95)}`;
-        } catch (_) {}
-        const isZeroLimit = /limit:\s*0/i.test(detail);
-        return { ok: false, status: res.status, retryAfter: isZeroLimit ? 300 : 65, error: detail };
+        return { ok: false, status: res.status, error: data.error || `HTTP ${res.status}` };
       }
 
-      const data = await res.json();
-      const cand = data?.candidates?.[0];
-      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-      const raw = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join(' ');
-      const text = cleanSpokenOutput(raw);
-      if (!text) return { ok: false, status: 500, retryAfter: 30, error: `Empty reply (${cand?.finishReason || 'none'})` };
-      return { ok: true, text, usedModel: model };
+      const text = cleanSpokenOutput(data.text);
+      if (!text) return { ok: false, status: 500, error: 'Empty cloud reply' };
+      return { ok: true, text, usedModel: data.model || 'auto', keySlot: data.keySlot || 1 };
     } catch (err) {
       clearTimeout(timeoutId);
-      const msg = err?.name === 'AbortError' ? 'Timeout (25s)' : err?.message || 'Network error';
-      return { ok: false, status: 0, retryAfter: 25, error: msg };
+      const msg = err?.name === 'AbortError' ? 'Timeout (22s)' : err?.message || 'Proxy unreachable';
+      return { ok: false, status: 0, error: msg };
     }
   }
 
-  /* ---- Build ordered list of (key, provider, model) candidates ---- */
-  function buildAttempts(keys, overrideModel) {
-    const attempts = [];
-    keys.forEach((key, idx) => {
-      const provider = detectProvider(key);
-      if (provider === 'nvidia_unsupported') return;
+  /* Secondary Fallback: Direct Local Groq Key (if user saved one) */
+  async function callDirectGroq(apiKey, userText) {
+    const messages = [
+      { role: 'system', content: buildSystemInstruction() },
+      ...history.map((h) => ({ role: h.role, content: h.text })),
+      { role: 'user', content: userText }
+    ];
 
-      if (provider === 'groq') {
-        const models = idx === 0 && overrideModel
-          ? [overrideModel, ...GROQ_FREE_MODELS.filter((m) => m !== overrideModel)]
-          : GROQ_FREE_MODELS;
-        models.forEach((model) => attempts.push({ key, keyIndex: idx + 1, provider, model }));
-      } else {
-        const model = idx === 0 && overrideModel ? overrideModel : defaultModelFor(provider);
-        attempts.push({ key, keyIndex: idx + 1, provider, model });
-      }
-    });
-    return attempts;
+    for (const model of GROQ_FREE_MODELS) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({ model, messages, temperature: 0.65, max_tokens: 1024 })
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const text = cleanSpokenOutput(data?.choices?.[0]?.message?.content || '');
+        if (text) return { ok: true, text, usedModel: data?.model || model };
+      } catch (_) {}
+    }
+    return { ok: false, status: 429, error: 'Local key exhausted' };
   }
 
   async function ask(userText) {
@@ -317,12 +229,10 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'offline') || 'You are offline.';
     }
 
-    const keys = getAllKeys();
-    if (!keys.length) {
-      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Set your API key first.';
+    if (!hasKey()) {
+      return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Configure Global Proxy URL or API key.';
     }
 
-    // Return cached reply if same question is repeated during testing/stage demo
     const mood = window.MAX_UI?.getActiveMood?.() || 'study';
     const cacheKey = `${mood}::${cleanText.toLowerCase()}`;
     const cached = replyCache.get(cacheKey);
@@ -340,48 +250,40 @@
     const prevLabel = orbLabel ? orbLabel.textContent : '';
     if (orbLabel) orbLabel.textContent = 'THINKING...';
 
-    const overrideModel = safeGet(MODEL_STORAGE).trim();
-    const attempts = buildAttempts(keys, overrideModel);
     let lastStatus = 0;
 
     try {
-      for (let i = 0; i < attempts.length; i += 1) {
-        const item = attempts[i];
-        const slotId = `${item.key.slice(0, 12)}::${item.model}`;
-        if (isCoolingDown(slotId)) continue;
-
-        const result =
-          item.provider === 'gemini'
-            ? await callGemini(item.key, item.model, cleanText)
-            : await callOpenAICompat(item.provider, item.key, item.model, cleanText);
-
-        if (result.ok) {
+      // 1. Always try Global Cloudflare Proxy first (works automatically on ANY device worldwide!)
+      if (isProxyConfigured()) {
+        const res = await callGlobalProxy(cleanText);
+        if (res.ok) {
           history.push({ role: 'user', text: cleanText });
-          history.push({ role: 'assistant', text: result.text });
+          history.push({ role: 'assistant', text: res.text });
           while (history.length > MAX_HISTORY_TURNS * 2) history.splice(0, 2);
 
-          replyCache.set(cacheKey, { text: result.text, ts: Date.now() });
+          replyCache.set(cacheKey, { text: res.text, ts: Date.now() });
           if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
 
-          window.MAX_UI?.addAuditLog(
-            `AI OK: ${item.provider.toUpperCase()} (${result.usedModel}) [Key #${item.keyIndex}]`,
-            'safe'
-          );
-          return result.text;
+          window.MAX_UI?.addAuditLog(`AI OK: M.A.X. Cloud (${res.usedModel}) [Slot #${res.keySlot}]`, 'safe');
+          return res.text;
         }
+        lastStatus = res.status;
+        window.MAX_UI?.addAuditLog(`Cloud Proxy warning: ${res.error}`, 'warn');
+      }
 
-        lastStatus = result.status;
-        if (result.status === 429 || result.status === 404) {
-          markCooldown(slotId, result.retryAfter);
+      // 2. Fallback to any locally saved Groq keys
+      const localGroqKeys = getAllLocalKeys().filter((k) => detectProvider(k) === 'groq');
+      for (const k of localGroqKeys) {
+        const res = await callDirectGroq(k, cleanText);
+        if (res.ok) {
+          history.push({ role: 'user', text: cleanText });
+          history.push({ role: 'assistant', text: res.text });
+          while (history.length > MAX_HISTORY_TURNS * 2) history.splice(0, 2);
+          return res.text;
         }
-        window.MAX_UI?.addAuditLog(
-          `${item.provider.toUpperCase()} #${item.keyIndex} (${item.model}) -> ${result.error}`,
-          'warn'
-        );
       }
 
       if (lastStatus === 429) return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
-      if (lastStatus === 404) return window.MAX_FALLBACK?.getReply(cleanText, 'model_not_found');
       return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
     } finally {
       inFlight = false;
