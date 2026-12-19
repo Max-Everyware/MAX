@@ -1,7 +1,9 @@
-/* M.A.X. v2.4 — Offline-First Router + 4-Layer Global Voice + Telugu/Hindi/Tenglish Smart Commands */
+/* M.A.X. v2.5 — Offline-First Router + Personal/Professional Dual Modes + Custom Honorific + Crystal-Clear Voice */
 
 (function () {
   'use strict';
+
+  const MOOD_STORAGE = 'MAX_ACTIVE_MOOD';
 
   function ensureNoReferrerMeta() {
     try {
@@ -19,7 +21,7 @@
   const WORLD_LANGUAGES = [
     { name: 'English', label: '🌐 English', code: 'en-IN', tts: 'en', aliases: ['english', 'eng', 'en', 'ఇంగ్లీష్', 'ఇంగ్లిష్', 'इंग्लिश', 'अंग्रेजी'], greeting: 'Switched to English. How can I help you?' },
     { name: 'Telugu', label: '🌐 తెలుగు (Telugu)', code: 'te-IN', tts: 'te', aliases: ['telugu', 'తెలుగు', 'तेलुगु'], greeting: 'తెలుగు భాషలోకి మార్చాను. మీకు ఎలా సహాయం చేయగలను?' },
-    { name: 'Tenglish', label: '🌐 Tenglish', code: 'en-IN', tts: 'en', aliases: ['tenglish', 'telugu english', 'తెంగ్లీష్'], greeting: 'Tenglish mode on chesa bro! Cheppu em kavali?' },
+    { name: 'Tenglish', label: '🌐 Tenglish', code: 'en-IN', tts: 'en', aliases: ['tenglish', 'telugu english', 'తెంగ్లీష్'], greeting: 'Tenglish mode on chesa! Cheppu em kavali?' },
     { name: 'Hindi', label: '🌐 हिन्दी (Hindi)', code: 'hi-IN', tts: 'hi', aliases: ['hindi', 'हिन्दी', 'हिंदी', 'హిందీ'], greeting: 'मैंने भाषा हिंदी में बदल दी है। मैं आपकी क्या मदद कर सकता हूँ?' },
     { name: 'Tamil', label: '🌐 தமிழ் (Tamil)', code: 'ta-IN', tts: 'ta', aliases: ['tamil', 'தமிழ்', 'తమిళం', 'तमिल'], greeting: 'தமிழ் மொழிக்கு மாற்றப்பட்டது. உங்களுக்கு எப்படி உதவலாம்?' },
     { name: 'Kannada', label: '🌐 ಕನ್ನಡ (Kannada)', code: 'kn-IN', tts: 'kn', aliases: ['kannada', 'ಕನ್ನಡ', 'కన్నడ', 'कन्नड़'], greeting: 'ಕನ್ನಡ ಭಾಷೆಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ. ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?' },
@@ -68,7 +70,8 @@
   ];
 
   const RESERVED_NON_LANGS = new Set([
-    'child', 'teen', 'adult', 'standard', 'study', 'bro', 'stage',
+    'child', 'teen', 'adult', 'standard', 'personal', 'professional', 'pro',
+    'study', 'bro', 'stage', 'sir', 'title', 'name',
     'panic', 'shield', 'yield', 'field', 'offline', 'online', 'dark', 'light', 'quiz',
     'document', 'documents', 'max', 'me', 'you', 'him', 'her', 'us',
     'key', 'model', 'pin', 'backup', 'default', 'normal'
@@ -107,9 +110,62 @@
     { match: ['fest stall', 'stall location', 'stall number', 'campus stalls'], reply: 'Fest stall locations and campus directions are loaded from commands.js with zero internet required.' }
   ];
 
+  let activeMood = 'personal';
   let quizState = null;
   let flashcardIdx = 0;
   let activeTimerId = null;
+
+  try {
+    const saved = localStorage.getItem(MOOD_STORAGE);
+    if (saved === 'personal' || saved === 'professional') activeMood = saved;
+  } catch (_) {}
+
+  function getActiveMood() {
+    return activeMood;
+  }
+
+  function updateTopModeChip() {
+    const chip = document.getElementById('active-mode-chip');
+    if (!chip) return;
+    if (activeMood === 'professional') {
+      const title = (window.MAX_AI?.getProTitle?.() || 'Sir').toUpperCase();
+      chip.textContent = `PRO · ${title}`;
+    } else {
+      chip.textContent = 'PERSONAL';
+    }
+  }
+
+  function syncMoodButtonsUI() {
+    document.querySelectorAll('#mood-selector .mood-btn[data-mood]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mood === activeMood);
+    });
+    const titleBtn = document.getElementById('max-pro-title-btn');
+    if (titleBtn) {
+      titleBtn.textContent = `✎ ${window.MAX_AI?.getProTitle?.() || 'Sir'}`;
+      titleBtn.style.display = activeMood === 'professional' ? 'inline-flex' : 'none';
+    }
+    updateTopModeChip();
+  }
+
+  /* Guarantee EVERY Professional Mode message ends cleanly with ", Sir." (or custom title) */
+  function enforceProTitle(text) {
+    if (activeMood !== 'professional') return text;
+    const title = window.MAX_AI?.getProTitle?.() || 'Sir';
+    const clean = String(text || '').trim();
+    if (!clean) return clean;
+
+    const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const alreadyEnds = new RegExp(`(?:^|[\\s,])${escaped}[.!?\\u0964\\u3002]?$`, 'i');
+    if (alreadyEnds.test(clean)) return clean;
+
+    const puncMatch = clean.match(/([.!?\u0964\u3002]+)$/);
+    if (puncMatch) {
+      const punc = puncMatch[1];
+      const body = clean.slice(0, -punc.length).trimEnd();
+      return `${body}, ${title}${punc}`;
+    }
+    return `${clean}, ${title}.`;
+  }
 
   function detectScriptLang(text, fallbackCode) {
     if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
@@ -132,7 +188,7 @@
     return code.toLowerCase() === 'zh-cn' ? 'zh-CN' : code.split('-')[0].toLowerCase();
   }
 
-  /* ---- 4-Layer Global Voice Output Engine (Native -> Direct Google TTS -> Cloudflare Proxy) ---- */
+  /* ---- 4-Layer Global Voice Output Engine (Crystal-Clear Pacing in Professional Mode) ---- */
   function installGlobalTTS() {
     let cachedVoices = [];
     let isSpeakingNow = false;
@@ -244,14 +300,16 @@
 
     function speakViaNativeVoice(chunks, voice, langCode, runId) {
       if (!('speechSynthesis' in window)) { finishSpeaking(); return; }
-      window.MAX_UI?.addAuditLog(`Voice: Native (${voice ? voice.name : langCode})`, 'safe');
+      const isPro = activeMood === 'professional';
+      window.MAX_UI?.addAuditLog(`Voice: Native (${voice ? voice.name : langCode})${isPro ? ' [Crystal Clear]' : ''}`, 'safe');
       const next = (idx) => {
         if (runId !== speakRunId) return;
         if (idx >= chunks.length) { finishSpeaking(); return; }
         const utter = new SpeechSynthesisUtterance(chunks[idx]);
         utter.lang = voice ? voice.lang : langCode;
         if (voice) utter.voice = voice;
-        utter.rate = 1.0;
+        utter.rate = isPro ? 0.92 : 1.0;
+        utter.pitch = 1.0;
         utter.onend = () => next(idx + 1);
         utter.onerror = () => next(idx + 1);
         try { window.speechSynthesis.speak(utter); } catch (_) { finishSpeaking(); }
@@ -280,6 +338,7 @@
         return;
       }
       let loggedSuccess = false;
+      const isPro = activeMood === 'professional';
 
       const playChunk = (chunkIdx) => {
         if (runId !== speakRunId) return;
@@ -296,6 +355,11 @@
           sharedAudio.onerror = () => tryUrl(urlIdx + 1);
           sharedAudio.src = candidate.url;
           sharedAudio.load();
+
+          try {
+            sharedAudio.preservesPitch = true;
+            sharedAudio.playbackRate = isPro ? 0.94 : 1.0;
+          } catch (_) {}
 
           const p = sharedAudio.play();
           if (p && typeof p.then === 'function') {
@@ -345,8 +409,102 @@
 
   function say(text, sender, forcedLangCode) {
     if (!text) return;
-    window.MAX_UI?.addMessage(sender || 'max', text);
-    window.MAX_VOICE?.speak(text, forcedLangCode);
+    const role = sender || 'max';
+    const finalText = role === 'max' || role === 'alert' ? enforceProTitle(text) : text;
+    window.MAX_UI?.addMessage(role, finalText);
+    window.MAX_VOICE?.speak(finalText, forcedLangCode);
+  }
+
+  /* ---- Replace Study/Bro/Stage with Personal & Professional (+ Editable "Sir" Pill) ---- */
+  function setupDualMoodUI() {
+    const container = document.getElementById('mood-selector');
+    if (container) {
+      container.innerHTML = '';
+
+      const personalBtn = document.createElement('button');
+      personalBtn.type = 'button';
+      personalBtn.className = 'mood-btn';
+      personalBtn.dataset.mood = 'personal';
+      personalBtn.textContent = 'Personal';
+
+      const proBtn = document.createElement('button');
+      proBtn.type = 'button';
+      proBtn.className = 'mood-btn';
+      proBtn.dataset.mood = 'professional';
+      proBtn.textContent = 'Professional';
+
+      const titleBtn = document.createElement('button');
+      titleBtn.type = 'button';
+      titleBtn.id = 'max-pro-title-btn';
+      titleBtn.className = 'mood-btn';
+      titleBtn.title = 'Click to change how M.A.X. addresses you (Default: Sir)';
+      titleBtn.style.cssText = 'font-size:11px; padding:4px 9px; opacity:0.9; border:1px dashed rgba(86,204,242,0.45); margin-left:2px;';
+      titleBtn.textContent = `✎ ${window.MAX_AI?.getProTitle?.() || 'Sir'}`;
+
+      personalBtn.addEventListener('click', () => switchMood('personal', true));
+      proBtn.addEventListener('click', () => switchMood('professional', true));
+
+      titleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const current = window.MAX_AI?.getProTitle?.() || 'Sir';
+        const entered = window.prompt(
+          'Professional Mode lo M.A.X. mimmalni emani pilavali? (Empty ga vadilithe default "Sir" set avuthundhi)',
+          current
+        );
+        if (entered === null) return;
+        const updated = window.MAX_AI?.setProTitle(entered) || 'Sir';
+        syncMoodButtonsUI();
+        say(`Understood. From now on, I will address you as ${updated}, ${updated}.`, 'max', 'en-IN');
+      });
+
+      container.appendChild(personalBtn);
+      container.appendChild(proBtn);
+      container.appendChild(titleBtn);
+    }
+
+    // Ensure MAX_UI.getActiveMood always returns our new dual mood
+    window.MAX_UI = window.MAX_UI || {};
+    window.MAX_UI.getActiveMood = getActiveMood;
+
+    syncMoodButtonsUI();
+  }
+
+  function localizedMoodReply(mood) {
+    const langName = (window.MAX_AI?.getLanguage?.()?.name || 'English').toLowerCase();
+    const title = window.MAX_AI?.getProTitle?.() || 'Sir';
+
+    if (mood === 'professional') {
+      if (langName === 'telugu') {
+        return `ప్రొఫెషనల్ మోడ్ ఆన్ చేశాను. ఇకపై ప్రతి సమాధానం స్పష్టంగా అందిస్తాను, ${title}.`;
+      }
+      if (langName === 'tenglish') {
+        return `Professional mode on chesa. Prathi reply crystal clear ga untundhi, ${title}.`;
+      }
+      if (langName === 'hindi') {
+        return `प्रोफेशनल मोड चालू कर दिया गया है। अब हर उत्तर स्पष्ट रूप से दिया जाएगा, ${title}.`;
+      }
+      return `Professional mode activated. Every response will be delivered with crystal clarity, ${title}.`;
+    }
+
+    if (langName === 'telugu') return 'పర్సనల్ మోడ్ ఆన్ చేశాను. ఫ్రెండ్లీగా ఏదైనా అడగండి!';
+    if (langName === 'tenglish') return 'Personal mode on chesa bro! Friendly ga edaina adugu.';
+    if (langName === 'hindi') return 'पर्सनल मोड चालू कर दिया गया है। आप मुझसे कुछ भी पूछ सकते हैं!';
+    return 'Personal mode activated! Friendly all-rounder mode is ready—what can I help you with?';
+  }
+
+  function switchMood(mood, announce) {
+    const normalized = mood === 'professional' ? 'professional' : 'personal';
+    activeMood = normalized;
+    try { localStorage.setItem(MOOD_STORAGE, activeMood); } catch (_) {}
+    window.MAX_AI?.clearHistory?.();
+    syncMoodButtonsUI();
+    window.MAX_UI?.addAuditLog(
+      `Persona switched to ${activeMood.toUpperCase()}${activeMood === 'professional' ? ` (${window.MAX_AI?.getProTitle?.() || 'Sir'})` : ''} mode.`,
+      'safe'
+    );
+    if (announce) {
+      say(localizedMoodReply(activeMood));
+    }
   }
 
   function injectLanguagePicker() {
@@ -405,7 +563,6 @@
     const lower = cleanText.toLowerCase().trim();
     if (lower === 'reset language' || lower === 'default language') return WORLD_LANGUAGES[0];
 
-    // Native Telugu/Hindi script language switch: e.g. "ఇంగ్లీష్ లో మాట్లాడు", "हिंदी में बात करो"
     if (/(?:లో\s*(?:మాట్లాడు|చెప్పు|మార్చు)|భాష|में\s*(?:बात|बोलो)|भाषा)/.test(cleanText)) {
       for (const lang of WORLD_LANGUAGES) {
         if (lang.aliases.some((a) => cleanText.toLowerCase().includes(a.toLowerCase()))) {
@@ -461,8 +618,8 @@
     }
     if (langName === 'tenglish') {
       return isOn
-        ? 'AI Shield Mode on chesa bro! Session safe ga undhi.'
-        : 'AI Shield Mode off chesa bro.';
+        ? 'AI Shield Mode on chesa! Session safe ga undhi.'
+        : 'AI Shield Mode off chesa.';
     }
     if (langName === 'hindi') {
       return isOn
@@ -472,24 +629,6 @@
     return isOn
       ? 'AI Shield Mode active. Session theme shifted to Emerald.'
       : 'AI Shield Mode deactivated.';
-  }
-
-  function localizedMoodReply(mood) {
-    const langName = (window.MAX_AI?.getLanguage?.()?.name || 'English').toLowerCase();
-    const namesTe = { study: 'స్టడీ', bro: 'బ్రో', stage: 'స్టేజ్' };
-    const namesHi = { study: 'स्टडी', bro: 'ब्रो', stage: 'स्टेज' };
-    if (langName === 'telugu') return `${namesTe[mood] || mood} మోడ్ ఆన్ చేశాను.`;
-    if (langName === 'tenglish') return `${mood.toUpperCase()} mode on chesa bro!`;
-    if (langName === 'hindi') return `${namesHi[mood] || mood} मोड चालू कर दिया गया है।`;
-    return `${mood.toUpperCase()} mode activated.`;
-  }
-
-  function switchMood(mood) {
-    const btn = document.querySelector(`#mood-selector button[data-mood="${mood}"]`);
-    if (btn) btn.click();
-    const chip = document.getElementById('active-mode-chip');
-    if (chip) chip.textContent = mood.toUpperCase();
-    say(localizedMoodReply(mood));
   }
 
   function safeCalculate(raw) {
@@ -539,9 +678,7 @@
     }
     activeTimerId = setTimeout(() => {
       activeTimerId = null;
-      const doneMsg = `${label} complete!`;
-      window.MAX_UI?.addMessage('alert', doneMsg);
-      window.MAX_VOICE?.speak(doneMsg);
+      say(`${label} complete!`, 'alert');
     }, secs * 1000);
     const display = secs >= 60 ? `${Math.round(secs / 60)} minute(s)` : `${secs} second(s)`;
     return `${label} started for ${display}.`;
@@ -618,7 +755,7 @@
     }
 
     const callMatch = lower.match(/^call\s+(.+)/);
-    if (callMatch) {
+    if (callMatch && !/^call\s+me\b/i.test(lower)) {
       const gate = checkAllow('call');
       if (gate.blocked) return `__ALERT__${gate.msg}`;
       if (bridge?.dialOrSms) { bridge.dialOrSms('call', callMatch[1].trim(), ''); return `Dialing ${callMatch[1].trim()}.`; }
@@ -670,8 +807,7 @@
     const keyMatch = cleanText.match(/^set\s+key\s+(\S+)$/i);
     if (keyMatch) {
       window.MAX_AI?.setApiKey(keyMatch[1]);
-      window.MAX_UI?.addMessage('max', 'API key saved safely on this device.');
-      window.MAX_VOICE?.speak('API key saved safely.', 'en-IN');
+      say('API key saved safely on this device.', 'max', 'en-IN');
       return;
     }
     const backupMatch = cleanText.match(/^set\s+backup\s+(\S+)$/i);
@@ -723,16 +859,38 @@
     const preScrub = window.MAX_SHIELD?.scrubPrivacy(cleanText) || { cleanText, scrubbedCount: 0 };
     window.MAX_UI?.addMessage('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
 
-    // Panic Lockdown (English + Telugu + Hindi)
+    // Panic Lockdown
     if (lower.includes('lockdown') || lower.includes('panic mode') || lower === 'panic' || /లాక్.?డౌన్|लॉकडाउन/.test(cleanText)) {
       window.MAX_SHIELD?.triggerLockdown();
+      return;
+    }
+
+    // Reset or Customize "Sir" Title in Professional Mode
+    if (/^(?:reset\s+(?:sir|title|name)|default\s+title)$/i.test(lower)) {
+      const resetName = window.MAX_AI?.resetProTitle() || 'Sir';
+      syncMoodButtonsUI();
+      say(`Title reset to default. I will address you as ${resetName}, ${resetName}.`);
+      return;
+    }
+
+    const titleMatch =
+      cleanText.match(/^(?:please\s+)?(?:call\s+me|address\s+me\s+as|set\s+(?:my\s+)?title(?:\s+to)?|change\s+(?:sir|title|name)\s+(?:to|as))\s+(.+)$/i) ||
+      cleanText.match(/^(?:nannu|nanu)\s+(.+?)\s+(?:ani\s+piluvu|ani\s+pilavandi|ani\s+cheppu)$/i);
+    if (titleMatch) {
+      const newTitle = window.MAX_AI?.setProTitle(titleMatch[1]) || 'Sir';
+      syncMoodButtonsUI();
+      say(
+        activeMood === 'professional'
+          ? `Certainly. From now on, I will address you as ${newTitle}, ${newTitle}.`
+          : `Saved "${newTitle}" for Professional Mode! Switch to Professional Mode whenever you want me to call you ${newTitle}.`
+      );
       return;
     }
 
     if (lower.includes('age policy') || lower === 'current mode') {
       const tier = window.MAX_AGE_POLICY?.getTier?.() || 'adult';
       const locked = window.MAX_AGE_POLICY?.isShieldLocked?.() ? 'locked ON' : 'toggleable';
-      say(`Active safety tier is ${tier.toUpperCase()}. AI Shield is ${locked}.`, 'max', 'en-IN');
+      say(`Active persona is ${activeMood.toUpperCase()}. Safety tier is ${tier.toUpperCase()}, AI Shield is ${locked}.`, 'max', 'en-IN');
       return;
     }
     if (lower === 'current language' || lower === 'show language' || lower === 'which language') {
@@ -741,7 +899,7 @@
       return;
     }
 
-    // Smart Multilingual + Phonetic Shield Mode Switcher (Catches షీల్డ్, ఫీల్డ్, సీల్డ్, yield mode, etc.)
+    // Smart Multilingual + Phonetic Shield Mode Switcher
     const mentionsShield =
       /\b(?:shield|sheild|shild|sealed|sheeld)\b/i.test(lower) ||
       /(?:షీల్డ్|శీల్డ్|షీల్|సీల్డ్|ఫీల్డ్|చీల్డ్|शील्ड|ஷீல்ட்|ಶೀಲ್ಡ್|ഷീൽഡ്)/.test(cleanText) ||
@@ -760,10 +918,23 @@
       return;
     }
 
-    // Persona Mood commands (English + Telugu + Hindi + Speech-Correction)
-    if (/\bstudy\s+mode\b/i.test(lower) || /స్టడీ\s*మోడ్|स्टडी\s*मोड/.test(cleanText)) { switchMood('study'); return; }
-    if (/\bbro\s+mode\b/i.test(lower) || /బ్రో\s*మోడ్|ब्रो\s*मोड/.test(cleanText)) { switchMood('bro'); return; }
-    if (/\bstage\s+mode\b/i.test(lower) || /(?:స్టేజ్|ఏజ్)\s*మోడ్|स्टेज\s*मोड/.test(cleanText)) { switchMood('stage'); return; }
+    // Dual Persona Mode Switcher: Personal vs Professional (English + Telugu + Tenglish + Hindi)
+    if (
+      /\bpersonal\s+mode\b/i.test(lower) ||
+      /^(?:switch|change)\s+to\s+personal$/i.test(lower) ||
+      /పర్సనల్\s*మోడ్|पर्सनल\s*मोड/.test(cleanText)
+    ) {
+      switchMood('personal', true);
+      return;
+    }
+    if (
+      /\b(?:professional|pro)\s+mode\b/i.test(lower) ||
+      /^(?:switch|change)\s+to\s+(?:professional|pro)$/i.test(lower) ||
+      /ప్రొఫెషనల్\s*మోడ్|प्रोफेशनल\s*मोड/.test(cleanText)
+    ) {
+      switchMood('professional', true);
+      return;
+    }
 
     // Global World-Language Switcher
     const targetLang = matchLanguageSwitch(cleanText);
@@ -807,7 +978,8 @@
       const item = quizState.items[quizState.index];
       const pick = lower.match(/\b([abc])\b/)?.[1];
       const isRight = pick === item.answer || (item.keywords || []).some((kw) => lower.includes(kw));
-      window.MAX_UI?.addMessage('max', isRight ? 'Correct answer bro!' : `Nice try! Correct option is ${item.answer.toUpperCase()}.`);
+      const feedback = isRight ? 'Correct answer!' : `Nice try! Correct option is ${item.answer.toUpperCase()}.`;
+      window.MAX_UI?.addMessage('max', enforceProTitle(feedback));
       if (isRight) quizState.score += 1;
       quizState.index += 1;
       if (quizState.index < quizState.items.length) askCurrentQuizQuestion();
@@ -869,7 +1041,7 @@
     if (preScrub.scrubbedCount > 0) {
       window.MAX_UI?.addMessage(
         'alert',
-        `AI Shield redacted ${preScrub.scrubbedCount} sensitive phone/ID value(s) before calling AI.`
+        enforceProTitle(`AI Shield redacted ${preScrub.scrubbedCount} sensitive phone/ID value(s) before calling AI.`)
       );
     }
 
@@ -880,6 +1052,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     installGlobalTTS();
+    setupDualMoodUI();
     injectLanguagePicker();
 
     const savedLang = window.MAX_AI?.getLanguage?.();
@@ -925,14 +1098,10 @@
       }
     });
 
-    document.querySelectorAll('#mood-selector .mood-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mood = btn.dataset.mood || 'study';
-        window.MAX_UI?.addAuditLog(`Persona switched to ${mood.toUpperCase()} mode.`, 'safe');
-      });
-    });
-
     window.MAX_VOICE_IN?.onCommand((transcript, source) => handleInput(transcript, source));
-    window.MAX_UI?.addAuditLog(`M.A.X. v2.4 HD Whisper Voice + Global TTS ready (${savedLang?.name || 'English'}).`, 'safe');
+    window.MAX_UI?.addAuditLog(
+      `M.A.X. v2.5 Dual Modes ready (${activeMood.toUpperCase()} | ${savedLang?.name || 'English'}).`,
+      'safe'
+    );
   });
 })();

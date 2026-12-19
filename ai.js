@@ -1,4 +1,4 @@
-/* M.A.X. v2.2 — Global Zero-Setup Multilingual AI Brain (Cloudflare Auto-Proxy + World Language Lock) */
+/* M.A.X. v2.5 — Global Zero-Setup Multilingual AI Brain (Personal + Professional Crystal-Clear Modes) */
 
 (function () {
   'use strict';
@@ -10,6 +10,7 @@
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
   const LANG_NAME_STORAGE = 'MAX_LANG_NAME';
   const LANG_CODE_STORAGE = 'MAX_LANG_CODE';
+  const PRO_TITLE_STORAGE = 'MAX_PRO_TITLE';
   const MAX_HISTORY_TURNS = 4;
   const CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -22,12 +23,6 @@
   let history = [];
   let inFlight = false;
   let replyCache = new Map();
-
-  const DEFAULT_PERSONAS = {
-    study: 'You are a smart general-purpose AI assistant and study tutor. Explain clearly and accurately.',
-    bro: 'You are a sharp, friendly personal AI assistant like an upgraded Siri. Reply naturally and directly.',
-    stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic in 1 to 3 crisp sentences.'
-  };
 
   function safeGet(key) {
     try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
@@ -43,6 +38,31 @@
 
   function getProxyUrl() {
     return isProxyConfigured() ? GLOBAL_PROXY_URL.replace(/\/+$/, '') : '';
+  }
+
+  function getProTitle() {
+    const saved = safeGet(PRO_TITLE_STORAGE).trim();
+    return saved || 'Sir';
+  }
+
+  function setProTitle(rawTitle) {
+    const clean = String(rawTitle || '')
+      .replace(/[^a-zA-Z0-9\u0900-\u0D7F\s.'-]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 20);
+    const finalTitle = clean || 'Sir';
+    safeSet(PRO_TITLE_STORAGE, finalTitle);
+    history = [];
+    replyCache.clear();
+    const btn = document.getElementById('max-pro-title-btn');
+    if (btn) btn.textContent = `✎ ${finalTitle}`;
+    window.MAX_UI?.addAuditLog(`Professional honorific set to "${finalTitle}".`, 'safe');
+    return finalTitle;
+  }
+
+  function resetProTitle() {
+    return setProTitle('Sir');
   }
 
   function getLanguage() {
@@ -153,7 +173,11 @@
 
   function getKeySummary() {
     const lang = getLanguage();
-    const parts = [`Active Language: ${lang.name} (${lang.code})`];
+    const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
+    const parts = [
+      `Mode: ${mood.toUpperCase()}${mood === 'professional' ? ` (${getProTitle()})` : ''}`,
+      `Language: ${lang.name} (${lang.code})`
+    ];
     if (isProxyConfigured()) parts.push('Global Auto-Proxy + Cloud Voice: ACTIVE');
     getAllLocalKeys().forEach((k, idx) => {
       parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
@@ -180,25 +204,39 @@
   }
 
   function buildSystemInstruction() {
-    const mood = window.MAX_UI?.getActiveMood?.() || 'study';
-    const customPersona = window.MAX_CONFIG?.personas?.[mood];
-    const persona = customPersona || DEFAULT_PERSONAS[mood] || DEFAULT_PERSONAS.study;
+    const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
     const lang = getLanguage();
+    const proTitle = getProTitle();
+
+    let personaRule = '';
+    if (mood === 'professional') {
+      personaRule = [
+        'MODE: PROFESSIONAL MODE (Crystal-Clear Executive Assistant).',
+        'Speak with absolute clarity, precision, and polish. Use simple, crystal-clear vocabulary and well-structured short sentences so every single word is easy to hear and understand when spoken aloud.',
+        'Avoid slang, filler words, or robotic phrasing.',
+        `MANDATORY ENDING RULE: You MUST end EVERY SINGLE response respectfully with ", ${proTitle}." (or ", ${proTitle}?" if ending with a question). Never omit "${proTitle}" at the end.`
+      ].join(' ');
+    } else {
+      personaRule = [
+        'MODE: PERSONAL MODE (All-Rounder Friendly Companion).',
+        'Talk like a warm, helpful, smart best friend across all topics—studies, coding, daily life, advice, and casual chat. Keep replies friendly, upbeat, clear, and easy to follow.'
+      ].join(' ');
+    }
 
     let langRule = '';
     if (lang.name.toLowerCase() === 'tenglish') {
       langRule = 'STRICT LANGUAGE LOCK: Reply ONLY in natural conversational Tenglish (Telugu written in English letters mixed with simple English).';
     } else if (lang.name.toLowerCase() !== 'english') {
-      langRule = `STRICT LANGUAGE LOCK: Reply 100% in ${lang.name} ONLY using its natural native script so Text-to-Speech pronounces it properly. Do NOT switch to English (except programming code syntax when code is explicitly asked).`;
+      langRule = `STRICT LANGUAGE LOCK: Reply 100% in ${lang.name} ONLY using its natural native script so Text-to-Speech pronounces it properly. Do NOT switch to English (except programming code syntax when code is explicitly asked, and keep the honorific "${proTitle}" at the end in Professional Mode).`;
     } else {
       langRule = 'Reply in clear English. If the user writes in Telugu, Hindi, Tenglish, or any other language, reply naturally in that same language.';
     }
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Study/Bro/Stage modes, Offline Docs, Quiz Battle, and World Language support.`,
-      'If a short voice input looks garbled or unclear (e.g., 2 random words from speech recognition), do NOT guess random websites like Microsoft Word or stock trading; politely ask the user to repeat clearly in 1 short sentence.',
-      persona,
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Personal Mode, Professional Mode, Offline Docs, Quiz Battle, and World Language support.`,
+      'If a short voice input looks garbled or unclear (e.g., 2 random words from speech recognition), do NOT guess random websites; politely ask the user to repeat clearly in 1 short sentence.',
+      personaRule,
       langRule,
       ageRule,
       'Reply in 2 to 3 crisp plain spoken sentences without markdown formatting so Text-to-Speech reads cleanly.'
@@ -279,9 +317,10 @@
       return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Configure Global Proxy URL or API key.';
     }
 
-    const mood = window.MAX_UI?.getActiveMood?.() || 'study';
+    const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const lang = getLanguage();
-    const cacheKey = `${lang.code}::${mood}::${cleanText.toLowerCase()}`;
+    const titlePart = mood === 'professional' ? `::${getProTitle()}` : '';
+    const cacheKey = `${lang.code}::${mood}${titlePart}::${cleanText.toLowerCase()}`;
     const cached = replyCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
@@ -289,7 +328,9 @@
     }
 
     if (inFlight) {
-      return 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
+      return mood === 'professional'
+        ? `Please wait two seconds while I complete your previous request, ${getProTitle()}.`
+        : 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
     }
 
     inFlight = true;
@@ -311,7 +352,7 @@
           if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
 
           window.MAX_UI?.addAuditLog(
-            `AI OK: M.A.X. Cloud (${res.usedModel}) [${lang.name} | Slot #${res.keySlot}]`,
+            `AI OK: M.A.X. Cloud (${res.usedModel}) [${mood.toUpperCase()} | ${lang.name} | Slot #${res.keySlot}]`,
             'safe'
           );
           return res.text;
@@ -351,6 +392,9 @@
     setModel,
     getLanguage,
     setLanguage,
+    getProTitle,
+    setProTitle,
+    resetProTitle,
     getKeySummary,
     clearHistory,
     ask
