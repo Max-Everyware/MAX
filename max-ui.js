@@ -456,7 +456,7 @@
 
   window.MAX_UI = Object.assign(window.MAX_UI || {}, {
     addMessage,
-    hydrateMeassages,
+    hydrateMessages,
     setState,
     addAuditLog,
     createNewSession,
