@@ -1,14 +1,15 @@
-/* M.A.X. v2.0 — Global Zero-Setup AI Brain (Cloudflare Auto-Proxy + Local Key Backup + Cache) */
+/* M.A.X. v2.1 — Global Zero-Setup Multilingual AI Brain (Cloudflare Auto-Proxy + World Language Lock) */
 
 (function () {
   'use strict';
 
-  // Your live Cloudflare Worker URL (Safe to push to GitHub — zero keys here!)
   const GLOBAL_PROXY_URL = 'https://max-ai-proxy.purnasekhar948.workers.dev';
 
   const PRIMARY_KEY_STORAGE = 'MAX_GEMINI_API_KEY';
   const BACKUP_KEYS_STORAGE = 'MAX_BACKUP_API_KEYS';
   const MODEL_STORAGE = 'MAX_GEMINI_MODEL';
+  const LANG_NAME_STORAGE = 'MAX_LANG_NAME';
+  const LANG_CODE_STORAGE = 'MAX_LANG_CODE';
   const MAX_HISTORY_TURNS = 4;
   const CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -23,8 +24,8 @@
   let replyCache = new Map();
 
   const DEFAULT_PERSONAS = {
-    study: 'You are a smart general-purpose AI assistant and study tutor. Answer clearly in simple English (or light Tenglish if the user uses Tenglish).',
-    bro: 'You are a sharp, friendly personal AI assistant like an upgraded Siri. Reply naturally in conversational English or Tenglish.',
+    study: 'You are a smart general-purpose AI assistant and study tutor. Explain clearly and accurately.',
+    bro: 'You are a sharp, friendly personal AI assistant like an upgraded Siri. Reply naturally and directly.',
     stage: 'You are presenting live on stage. Sound sharp, confident, and futuristic in 1 to 3 crisp sentences.'
   };
 
@@ -38,6 +39,26 @@
 
   function isProxyConfigured() {
     return /^https:\/\/.+/i.test(GLOBAL_PROXY_URL) && !GLOBAL_PROXY_URL.includes('PASTE_YOUR');
+  }
+
+  function getLanguage() {
+    return {
+      name: safeGet(LANG_NAME_STORAGE) || 'English',
+      code: safeGet(LANG_CODE_STORAGE) || 'en-IN'
+    };
+  }
+
+  function setLanguage(name, code) {
+    const cleanName = String(name || 'English').trim();
+    const cleanCode = String(code || 'en-IN').trim();
+    safeSet(LANG_NAME_STORAGE, cleanName);
+    safeSet(LANG_CODE_STORAGE, cleanCode);
+    // Clear history & cache so AI immediately commits 100% to the new language
+    history = [];
+    replyCache.clear();
+    window.MAX_VOICE_IN?.setLang?.(cleanCode);
+    window.MAX_UI?.addAuditLog(`Language switched to ${cleanName} (${cleanCode}).`, 'safe');
+    return { name: cleanName, code: cleanCode };
   }
 
   function detectProvider(apiKey) {
@@ -121,13 +142,13 @@
   }
 
   function getKeySummary() {
-    const parts = [];
-    if (isProxyConfigured()) parts.push('Global Auto-Proxy: ACTIVE (Zero Setup)');
-    const localKeys = getAllLocalKeys();
-    localKeys.forEach((k, idx) => {
+    const lang = getLanguage();
+    const parts = [`Active Language: ${lang.name} (${lang.code})`];
+    if (isProxyConfigured()) parts.push('Global Auto-Proxy: ACTIVE');
+    getAllLocalKeys().forEach((k, idx) => {
       parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
     });
-    return parts.length ? parts.join(' | ') : 'No AI backend configured yet.';
+    return parts.join(' | ');
   }
 
   function clearHistory() {
@@ -138,7 +159,12 @@
   function cleanSpokenOutput(raw) {
     return String(raw || '')
       .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-      .replace(/[*#_`~]/g, '')
+      .replace(/```[a-zA-Z]*\n?/g, ' ')
+      .replace(/```/g, ' ')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/^\s*#{1,6}\s+/gm, '')
+      .replace(/`/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -148,18 +174,28 @@
     const customPersona = window.MAX_CONFIG?.personas?.[mood];
     const persona = customPersona || DEFAULT_PERSONAS[mood] || DEFAULT_PERSONAS.study;
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
+    const lang = getLanguage();
+
+    let langRule = '';
+    if (lang.name.toLowerCase() === 'tenglish') {
+      langRule = 'STRICT LANGUAGE LOCK: Reply ONLY in natural conversational Tenglish (Telugu written in English letters mixed with simple everyday English).';
+    } else if (lang.name.toLowerCase() !== 'english') {
+      langRule = `STRICT LANGUAGE LOCK: You MUST reply 100% in ${lang.name} language ONLY using its natural native script so Text-to-Speech pronounces it accurately. Do NOT reply in English (except programming code syntax if code is explicitly requested).`;
+    } else {
+      langRule = 'Reply in clear English. If the user writes in another language without switching, match their language naturally.';
+    }
 
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a general-purpose voice AI assistant. Answer any global or local question directly and accurately.`,
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a multilingual general-purpose voice AI assistant. Answer any global or local question directly and accurately.`,
       persona,
+      langRule,
       ageRule,
-      'Reply in 2 to 3 crisp plain spoken sentences with zero markdown symbols (*, #, `) for Text-to-Speech.'
+      'Reply in 2 to 4 crisp plain spoken sentences without markdown formatting (no ** or bullet stars) so Text-to-Speech reads cleanly. If user explicitly asks for programming code, give the complete working code cleanly.'
     ]
       .filter(Boolean)
       .join(' ');
   }
 
-  /* Primary Path: Zero-Setup Global Cloudflare Worker */
   async function callGlobalProxy(userText) {
     const messages = [
       { role: 'system', content: buildSystemInstruction() },
@@ -194,7 +230,6 @@
     }
   }
 
-  /* Secondary Fallback: Direct Local Groq Key (if user saved one) */
   async function callDirectGroq(apiKey, userText) {
     const messages = [
       { role: 'system', content: buildSystemInstruction() },
@@ -234,7 +269,8 @@
     }
 
     const mood = window.MAX_UI?.getActiveMood?.() || 'study';
-    const cacheKey = `${mood}::${cleanText.toLowerCase()}`;
+    const lang = getLanguage();
+    const cacheKey = `${lang.code}::${mood}::${cleanText.toLowerCase()}`;
     const cached = replyCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
@@ -253,7 +289,6 @@
     let lastStatus = 0;
 
     try {
-      // 1. Always try Global Cloudflare Proxy first (works automatically on ANY device worldwide!)
       if (isProxyConfigured()) {
         const res = await callGlobalProxy(cleanText);
         if (res.ok) {
@@ -264,14 +299,16 @@
           replyCache.set(cacheKey, { text: res.text, ts: Date.now() });
           if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
 
-          window.MAX_UI?.addAuditLog(`AI OK: M.A.X. Cloud (${res.usedModel}) [Slot #${res.keySlot}]`, 'safe');
+          window.MAX_UI?.addAuditLog(
+            `AI OK: M.A.X. Cloud (${res.usedModel}) [${lang.name} | Slot #${res.keySlot}]`,
+            'safe'
+          );
           return res.text;
         }
         lastStatus = res.status;
         window.MAX_UI?.addAuditLog(`Cloud Proxy warning: ${res.error}`, 'warn');
       }
 
-      // 2. Fallback to any locally saved Groq keys
       const localGroqKeys = getAllLocalKeys().filter((k) => detectProvider(k) === 'groq');
       for (const k of localGroqKeys) {
         const res = await callDirectGroq(k, cleanText);
@@ -300,6 +337,8 @@
     clearApiKey,
     getModel,
     setModel,
+    getLanguage,
+    setLanguage,
     getKeySummary,
     clearHistory,
     ask
