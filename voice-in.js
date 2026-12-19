@@ -1,16 +1,16 @@
-/* M.A.X. v2.4 — HD Whisper AI Voice Input (Auto-Silence Stop + Brave/Chrome/Edge + Offline Fallback) */
+/* M.A.X. v2.6 — Mobile-HD Whisper Voice Input (Fixes Android Muffled Call-Mic Mode + Dynamic Noise Floor) */
 
 (function () {
   'use strict';
 
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
   let currentLang = 'en-IN';
   let commandCallback = null;
   let active = false;
   let prevOrbLabel = 'SYSTEM READY';
 
-  // HD Whisper MediaRecorder state
   let mediaStream = null;
   let mediaRecorder = null;
   let audioChunks = [];
@@ -19,8 +19,6 @@
   let maxTimer = null;
   let cancelUpload = false;
   let hasSpoken = false;
-
-  // Offline Web Speech fallback state
   let recognition = null;
 
   try {
@@ -35,9 +33,7 @@
   }
 
   function setLang(langCode) {
-    if (langCode && typeof langCode === 'string') {
-      currentLang = langCode.trim();
-    }
+    if (langCode && typeof langCode === 'string') currentLang = langCode.trim();
   }
 
   function getLang() {
@@ -81,8 +77,8 @@
     if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return { mime: '', ext: 'webm' };
     const options = [
       { mime: 'audio/webm;codecs=opus', ext: 'webm' },
-      { mime: 'audio/webm', ext: 'webm' },
       { mime: 'audio/mp4', ext: 'mp4' },
+      { mime: 'audio/webm', ext: 'webm' },
       { mime: 'audio/ogg;codecs=opus', ext: 'ogg' }
     ];
     for (const o of options) {
@@ -115,7 +111,10 @@
       }
       const text = String(data.text || '').trim();
       if (text && !HALLUCINATION_RE.test(text)) {
-        window.MAX_UI?.addAuditLog(`Voice Input OK: Whisper HD (${langParam}) [Slot #${data.keySlot || 1}]`, 'safe');
+        window.MAX_UI?.addAuditLog(
+          `Voice Input OK: Whisper HD${IS_MOBILE ? ' Mobile' : ''} (${langParam}) [Slot #${data.keySlot || 1}]`,
+          'safe'
+        );
         return text;
       }
       window.MAX_UI?.addAuditLog('Mic heard no clear speech — tap Talk and speak closer.', 'warn');
@@ -132,14 +131,28 @@
     hasSpoken = false;
     audioChunks = [];
 
-    try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
+    if (IS_MOBILE) {
+      await new Promise((r) => setTimeout(r, 180));
+    }
+
+    // CRITICAL ANDROID FIX: echoCancellation:false prevents Android Chrome from switching
+    // to muffled 8kHz phone-call mic mode, keeping crisp HD wideband microphone audio!
+    const audioConstraints = IS_MOBILE
+      ? {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: true,
+          channelCount: 1
+        }
+      : {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
+          autoGainControl: true,
+          channelCount: 1
+        };
+
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
     } catch (err) {
       window.MAX_UI?.addMessage(
         'alert',
@@ -151,30 +164,42 @@
     }
 
     try {
-      mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+      const recOpts = mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 };
+      mediaRecorder = new MediaRecorder(mediaStream, recOpts);
     } catch (_) {
-      cleanupAudioHardware();
-      return startBrowserFallback();
+      try {
+        mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+      } catch (__) {
+        cleanupAudioHardware();
+        return startBrowserFallback();
+      }
     }
 
     active = true;
     window.MAX_UI?.setState('listening');
-    setOrbText('LISTENING (HD)...');
+    setOrbText(IS_MOBILE ? 'LISTENING HD (MOBILE)...' : 'LISTENING (HD)...');
 
     const startTime = Date.now();
     let lastSoundTime = startTime;
     let loudFrames = 0;
+    let ambientSamples = [];
+    let noiseFloor = 0.014;
 
-    // Auto-silence detection so user does NOT have to press Stop manually
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+
       const source = audioCtx.createMediaStreamSource(mediaStream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       source.connect(analyser);
 
       const dataArr = new Uint8Array(analyser.fftSize);
+      const silenceStopMs = IS_MOBILE ? 1550 : 1300;
+
       vadInterval = setInterval(() => {
         if (!active || !mediaRecorder || mediaRecorder.state !== 'recording') return;
         analyser.getByteTimeDomainData(dataArr);
@@ -186,7 +211,14 @@
         const rms = Math.sqrt(sum / dataArr.length);
         const now = Date.now();
 
-        if (rms > 0.016) {
+        if (now - startTime < 350) {
+          ambientSamples.push(rms);
+          const avg = ambientSamples.reduce((a, b) => a + b, 0) / ambientSamples.length;
+          noiseFloor = Math.max(0.012, Math.min(0.06, avg * 1.8 + 0.008));
+          return;
+        }
+
+        if (rms > noiseFloor) {
           loudFrames += 1;
           lastSoundTime = now;
           if (loudFrames >= 2 && !hasSpoken) {
@@ -195,23 +227,20 @@
           }
         }
 
-        // Auto-stop 1.3s after user stops speaking, or 5.5s if completely silent
-        if (hasSpoken && now - lastSoundTime > 1300) {
+        if (hasSpoken && now - lastSoundTime > silenceStopMs) {
           finishWhisperRecording(false);
-        } else if (!hasSpoken && now - startTime > 5500) {
+        } else if (!hasSpoken && now - startTime > 6500) {
           window.MAX_UI?.addAuditLog('Mic heard no speech — tap Talk and speak closer.', 'warn');
           finishWhisperRecording(true);
         }
       }, 90);
     } catch (_) {
-      // If AudioContext unavailable, allow manual tap to stop or 8s max
       hasSpoken = true;
     }
 
-    // 14s safety max duration
     maxTimer = setTimeout(() => {
       if (active) finishWhisperRecording(false);
-    }, 14000);
+    }, 15000);
 
     mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) audioChunks.push(e.data);
@@ -229,12 +258,10 @@
 
       const transcript = await transcribeWithWhisper(recordedBlob, ext);
       resetUI();
-      if (transcript) {
-        dispatch(transcript);
-      }
+      if (transcript) dispatch(transcript);
     };
 
-    mediaRecorder.start(250);
+    mediaRecorder.start();
     return true;
   }
 
@@ -253,7 +280,6 @@
     resetUI();
   }
 
-  /* Offline / No-Proxy Fallback using Browser Web Speech API */
   function startBrowserFallback() {
     if (!SpeechRec) {
       window.MAX_UI?.addMessage('alert', 'Voice input offline mode requires Google Chrome or Edge.');
@@ -319,7 +345,6 @@
   function start() {
     window.MAX_VOICE?.stop?.();
 
-    // If currently recording HD audio, tapping Talk again sends immediately!
     if (active && mediaRecorder && mediaRecorder.state === 'recording') {
       hasSpoken = true;
       finishWhisperRecording(false);

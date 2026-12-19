@@ -1,4 +1,4 @@
-/* M.A.X. v2.5 — Global Zero-Setup Multilingual AI Brain (Personal + Professional Crystal-Clear Modes) */
+/* M.A.X. v2.6 — Global Zero-Setup Multilingual AI Brain (Dual Modes + Cloud DB Memory Sync) */
 
 (function () {
   'use strict';
@@ -178,7 +178,7 @@
       `Mode: ${mood.toUpperCase()}${mood === 'professional' ? ` (${getProTitle()})` : ''}`,
       `Language: ${lang.name} (${lang.code})`
     ];
-    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Cloud Voice: ACTIVE');
+    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Cloud DB: ACTIVE');
     getAllLocalKeys().forEach((k, idx) => {
       parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
     });
@@ -188,6 +188,18 @@
   function clearHistory() {
     history = [];
     replyCache.clear();
+  }
+
+  function getHistory() {
+    return history.slice(-MAX_HISTORY_TURNS * 2);
+  }
+
+  function setHistory(saved) {
+    if (Array.isArray(saved)) {
+      history = saved
+        .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.text === 'string')
+        .slice(-MAX_HISTORY_TURNS * 2);
+    }
   }
 
   function cleanSpokenOutput(raw) {
@@ -397,6 +409,8 @@
     resetProTitle,
     getKeySummary,
     clearHistory,
+    getHistory,
+    setHistory,
     ask
   };
 })();

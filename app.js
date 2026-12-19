@@ -1,9 +1,11 @@
-/* M.A.X. v2.5 — Offline-First Router + Personal/Professional Dual Modes + Custom Honorific + Crystal-Clear Voice */
+/* M.A.X. v2.6 — Offline-First Router + Dual Modes + Cloudflare KV Auto-Database Sync (Survives "X" Close) */
 
 (function () {
   'use strict';
 
   const MOOD_STORAGE = 'MAX_ACTIVE_MOOD';
+  const PROGRESS_LOCAL_KEY = 'MAX_PROGRESS_SNAPSHOT_V1';
+  const SYNC_USER_KEY = 'MAX_SYNC_USER_ID';
 
   function ensureNoReferrerMeta() {
     try {
@@ -115,10 +117,171 @@
   let flashcardIdx = 0;
   let activeTimerId = null;
 
+  // Persistent Progress State (Synced to LocalStorage + Cloudflare KV Server)
+  let savedMessages = [];
+  let dbSaveTimer = null;
+  let isRestoring = false;
+
   try {
     const saved = localStorage.getItem(MOOD_STORAGE);
     if (saved === 'personal' || saved === 'professional') activeMood = saved;
   } catch (_) {}
+
+  function getSyncUserId() {
+    try { return localStorage.getItem(SYNC_USER_KEY) || 'default'; } catch (_) { return 'default'; }
+  }
+
+  function buildProgressSnapshot() {
+    const lang = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
+    return {
+      updatedAt: Date.now(),
+      mood: activeMood,
+      proTitle: window.MAX_AI?.getProTitle?.() || 'Sir',
+      langName: lang.name,
+      langCode: lang.code,
+      shieldActive: Boolean(window.MAX_SHIELD?.isActive),
+      messages: savedMessages.slice(-45),
+      aiHistory: window.MAX_AI?.getHistory?.() || []
+    };
+  }
+
+  function saveProgressLocal(snapshot) {
+    try {
+      localStorage.setItem(PROGRESS_LOCAL_KEY, JSON.stringify(snapshot));
+    } catch (_) {}
+  }
+
+  /* Save progress to Cloudflare Database Server (keepalive=true survives pressing "X"!) */
+  function saveProgressToCloud(isClosing) {
+    const snapshot = buildProgressSnapshot();
+    saveProgressLocal(snapshot);
+
+    const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+    if (!proxyBase || !navigator.onLine) return;
+
+    const payloadStr = JSON.stringify({
+      userId: getSyncUserId(),
+      data: snapshot
+    });
+    const endpoint = `${proxyBase}/db/save`;
+
+    if (isClosing) {
+      try {
+        if (navigator.sendBeacon) {
+          const ok = navigator.sendBeacon(endpoint, new Blob([payloadStr], { type: 'text/plain' }));
+          if (ok) return;
+        }
+      } catch (_) {}
+      try {
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: payloadStr,
+          keepalive: true
+        }).catch(() => {});
+      } catch (_) {}
+      return;
+    }
+
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: payloadStr
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((res) => {
+        if (res && res.ok === false && res.error) {
+          window.MAX_UI?.addAuditLog(`Cloud DB note: ${res.error}`, 'warn');
+        }
+      })
+      .catch(() => {});
+  }
+
+  function scheduleProgressSave() {
+    if (isRestoring) return;
+    saveProgressLocal(buildProgressSnapshot());
+    if (dbSaveTimer) clearTimeout(dbSaveTimer);
+    dbSaveTimer = setTimeout(() => {
+      dbSaveTimer = null;
+      saveProgressToCloud(false);
+    }, 550);
+  }
+
+  function applyRestoredSnapshot(snap, sourceLabel) {
+    if (!snap || typeof snap !== 'object') return;
+    isRestoring = true;
+    try {
+      if (snap.mood === 'personal' || snap.mood === 'professional') {
+        activeMood = snap.mood;
+        try { localStorage.setItem(MOOD_STORAGE, activeMood); } catch (_) {}
+      }
+      if (snap.proTitle) {
+        window.MAX_AI?.setProTitle?.(snap.proTitle);
+      }
+      if (snap.langName && snap.langCode) {
+        window.MAX_AI?.setLanguage?.(snap.langName, snap.langCode);
+      }
+      if (Array.isArray(snap.aiHistory)) {
+        window.MAX_AI?.setHistory?.(snap.aiHistory);
+      }
+      if (typeof snap.shieldActive === 'boolean' && Boolean(window.MAX_SHIELD?.isActive) !== snap.shieldActive) {
+        try { window.MAX_SHIELD?.setActive?.(snap.shieldActive); } catch (_) {}
+      }
+      syncMoodButtonsUI();
+
+      if (Array.isArray(snap.messages) && snap.messages.length) {
+        const stream = document.querySelector('#chat-log, #command-stream, .chat-messages, .messages');
+        if (stream) stream.innerHTML = '';
+        savedMessages = snap.messages.slice(-45);
+        savedMessages.forEach((m) => {
+          if (m && m.text) {
+            window.MAX_UI?.addMessage?.(m.sender || 'max', m.text);
+          }
+        });
+      }
+      window.MAX_UI?.addAuditLog(`Progress restored from ${sourceLabel} (${savedMessages.length} msgs).`, 'safe');
+    } finally {
+      isRestoring = false;
+    }
+  }
+
+  async function restoreProgressOnBoot() {
+    let localSnap = null;
+    try {
+      localSnap = JSON.parse(localStorage.getItem(PROGRESS_LOCAL_KEY) || 'null');
+    } catch (_) {}
+
+    if (localSnap && localSnap.updatedAt) {
+      applyRestoredSnapshot(localSnap, 'Local Cache');
+    }
+
+    const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+    if (!proxyBase || !navigator.onLine) return;
+
+    try {
+      const res = await fetch(`${proxyBase}/db/load?userId=${encodeURIComponent(getSyncUserId())}`);
+      const json = await res.json().catch(() => ({}));
+      if (json?.ok && json.data && json.data.updatedAt) {
+        const localTs = Number(localSnap?.updatedAt) || 0;
+        const serverTs = Number(json.data.updatedAt) || 0;
+        if (serverTs > localTs || !localSnap) {
+          applyRestoredSnapshot(json.data, 'Cloud Database');
+          saveProgressLocal(json.data);
+        } else {
+          window.MAX_UI?.addAuditLog('Cloud Database linked & up to date.', 'safe');
+        }
+      } else if (json && json.ok === false && json.error) {
+        window.MAX_UI?.addAuditLog(`Cloud DB: ${json.error}`, 'warn');
+      }
+    } catch (_) {}
+  }
+
+  function recordMessage(sender, text) {
+    if (isRestoring || !text) return;
+    savedMessages.push({ sender: sender || 'max', text: String(text), ts: Date.now() });
+    if (savedMessages.length > 45) savedMessages.splice(0, savedMessages.length - 45);
+    scheduleProgressSave();
+  }
 
   function getActiveMood() {
     return activeMood;
@@ -147,7 +310,6 @@
     updateTopModeChip();
   }
 
-  /* Guarantee EVERY Professional Mode message ends cleanly with ", Sir." (or custom title) */
   function enforceProTitle(text) {
     if (activeMood !== 'professional') return text;
     const title = window.MAX_AI?.getProTitle?.() || 'Sir';
@@ -188,7 +350,6 @@
     return code.toLowerCase() === 'zh-cn' ? 'zh-CN' : code.split('-')[0].toLowerCase();
   }
 
-  /* ---- 4-Layer Global Voice Output Engine (Crystal-Clear Pacing in Professional Mode) ---- */
   function installGlobalTTS() {
     let cachedVoices = [];
     let isSpeakingNow = false;
@@ -407,15 +568,20 @@
     });
   }
 
+  function pushChat(sender, text) {
+    if (!text) return;
+    window.MAX_UI?.addMessage(sender, text);
+    recordMessage(sender, text);
+  }
+
   function say(text, sender, forcedLangCode) {
     if (!text) return;
     const role = sender || 'max';
     const finalText = role === 'max' || role === 'alert' ? enforceProTitle(text) : text;
-    window.MAX_UI?.addMessage(role, finalText);
+    pushChat(role, finalText);
     window.MAX_VOICE?.speak(finalText, forcedLangCode);
   }
 
-  /* ---- Replace Study/Bro/Stage with Personal & Professional (+ Editable "Sir" Pill) ---- */
   function setupDualMoodUI() {
     const container = document.getElementById('mood-selector');
     if (container) {
@@ -454,6 +620,7 @@
         if (entered === null) return;
         const updated = window.MAX_AI?.setProTitle(entered) || 'Sir';
         syncMoodButtonsUI();
+        scheduleProgressSave();
         say(`Understood. From now on, I will address you as ${updated}, ${updated}.`, 'max', 'en-IN');
       });
 
@@ -462,10 +629,8 @@
       container.appendChild(titleBtn);
     }
 
-    // Ensure MAX_UI.getActiveMood always returns our new dual mood
     window.MAX_UI = window.MAX_UI || {};
     window.MAX_UI.getActiveMood = getActiveMood;
-
     syncMoodButtonsUI();
   }
 
@@ -474,15 +639,9 @@
     const title = window.MAX_AI?.getProTitle?.() || 'Sir';
 
     if (mood === 'professional') {
-      if (langName === 'telugu') {
-        return `ప్రొఫెషనల్ మోడ్ ఆన్ చేశాను. ఇకపై ప్రతి సమాధానం స్పష్టంగా అందిస్తాను, ${title}.`;
-      }
-      if (langName === 'tenglish') {
-        return `Professional mode on chesa. Prathi reply crystal clear ga untundhi, ${title}.`;
-      }
-      if (langName === 'hindi') {
-        return `प्रोफेशनल मोड चालू कर दिया गया है। अब हर उत्तर स्पष्ट रूप से दिया जाएगा, ${title}.`;
-      }
+      if (langName === 'telugu') return `ప్రొఫెషనల్ మోడ్ ఆన్ చేశాను. ఇకపై ప్రతి సమాధానం స్పష్టంగా అందిస్తాను, ${title}.`;
+      if (langName === 'tenglish') return `Professional mode on chesa. Prathi reply crystal clear ga untundhi, ${title}.`;
+      if (langName === 'hindi') return `प्रोफेशनल मोड चालू कर दिया गया है। अब हर उत्तर स्पष्ट रूप से दिया जाएगा, ${title}.`;
       return `Professional mode activated. Every response will be delivered with crystal clarity, ${title}.`;
     }
 
@@ -498,13 +657,12 @@
     try { localStorage.setItem(MOOD_STORAGE, activeMood); } catch (_) {}
     window.MAX_AI?.clearHistory?.();
     syncMoodButtonsUI();
+    scheduleProgressSave();
     window.MAX_UI?.addAuditLog(
       `Persona switched to ${activeMood.toUpperCase()}${activeMood === 'professional' ? ` (${window.MAX_AI?.getProTitle?.() || 'Sir'})` : ''} mode.`,
       'safe'
     );
-    if (announce) {
-      say(localizedMoodReply(activeMood));
-    }
+    if (announce) say(localizedMoodReply(activeMood));
   }
 
   function injectLanguagePicker() {
@@ -553,6 +711,7 @@
       const [name, code] = select.value.split('|');
       const info = WORLD_LANGUAGES.find((l) => l.name === name);
       window.MAX_AI?.setLanguage(name, code);
+      scheduleProgressSave();
       say(info?.greeting || `Switched to ${name}.`, 'max', code);
     });
 
@@ -565,9 +724,7 @@
 
     if (/(?:లో\s*(?:మాట్లాడు|చెప్పు|మార్చు)|భాష|में\s*(?:बात|बोलो)|भाषा)/.test(cleanText)) {
       for (const lang of WORLD_LANGUAGES) {
-        if (lang.aliases.some((a) => cleanText.toLowerCase().includes(a.toLowerCase()))) {
-          return lang;
-        }
+        if (lang.aliases.some((a) => cleanText.toLowerCase().includes(a.toLowerCase()))) return lang;
       }
     }
 
@@ -617,18 +774,14 @@
         : 'ఏఐ షీల్డ్ మోడ్ ఆఫ్ చేశాను.';
     }
     if (langName === 'tenglish') {
-      return isOn
-        ? 'AI Shield Mode on chesa! Session safe ga undhi.'
-        : 'AI Shield Mode off chesa.';
+      return isOn ? 'AI Shield Mode on chesa! Session safe ga undhi.' : 'AI Shield Mode off chesa.';
     }
     if (langName === 'hindi') {
       return isOn
         ? 'एआई शील्ड मोड चालू कर दिया गया है। आपका सेशन अब सुरक्षित है।'
         : 'एआई शील्ड मोड बंद कर दिया गया है।';
     }
-    return isOn
-      ? 'AI Shield Mode active. Session theme shifted to Emerald.'
-      : 'AI Shield Mode deactivated.';
+    return isOn ? 'AI Shield Mode active. Session theme shifted to Emerald.' : 'AI Shield Mode deactivated.';
   }
 
   function safeCalculate(raw) {
@@ -805,26 +958,32 @@
 
     // Secret config commands
     const keyMatch = cleanText.match(/^set\s+key\s+(\S+)$/i);
-    if (keyMatch) {
-      window.MAX_AI?.setApiKey(keyMatch[1]);
-      say('API key saved safely on this device.', 'max', 'en-IN');
-      return;
-    }
+    if (keyMatch) { window.MAX_AI?.setApiKey(keyMatch[1]); say('API key saved safely on this device.', 'max', 'en-IN'); return; }
     const backupMatch = cleanText.match(/^set\s+backup\s+(\S+)$/i);
-    if (backupMatch) {
-      const res = window.MAX_AI?.addBackupKey(backupMatch[1]);
-      say(res?.message || 'Backup key handler unavailable.', res?.ok ? 'max' : 'alert', 'en-IN');
-      return;
-    }
+    if (backupMatch) { const res = window.MAX_AI?.addBackupKey(backupMatch[1]); say(res?.message || 'Backup key handler unavailable.', res?.ok ? 'max' : 'alert', 'en-IN'); return; }
     if (lower === 'show keys') { say(window.MAX_AI?.getKeySummary?.() || 'No keys saved.', 'max', 'en-IN'); return; }
     if (lower === 'clear key') { window.MAX_AI?.clearApiKey(); say('Local API keys cleared. Global Cloud Proxy remains active.', 'max', 'en-IN'); return; }
     const modelMatch = cleanText.match(/^set\s+model\s+(\S+)$/i);
     if (modelMatch) { window.MAX_AI?.setModel(modelMatch[1]); say(`AI model updated to ${modelMatch[1]}.`, 'max', 'en-IN'); return; }
     if (lower === 'show model') { say(`Active AI model is ${window.MAX_AI?.getModel?.() || 'not set'}.`, 'max', 'en-IN'); return; }
 
+    // Manual Cloud DB sync / Sync ID commands
+    if (lower === 'save progress' || lower === 'sync database' || lower === 'sync now') {
+      saveProgressToCloud(false);
+      say('Progress synced to Cloudflare Database server.', 'max', 'en-IN');
+      return;
+    }
+    const syncIdMatch = cleanText.match(/^set\s+sync\s+id\s+([a-zA-Z0-9_-]{2,32})$/i);
+    if (syncIdMatch) {
+      try { localStorage.setItem(SYNC_USER_KEY, syncIdMatch[1]); } catch (_) {}
+      say(`Database profile switched to "${syncIdMatch[1]}". Loading saved progress.`, 'max', 'en-IN');
+      restoreProgressOnBoot();
+      return;
+    }
+
     const pwMatch = cleanText.match(/^check\s+password\s+(.+)$/i);
     if (pwMatch) {
-      window.MAX_UI?.addMessage('user', 'check password [HIDDEN]');
+      pushChat('user', 'check password [HIDDEN]');
       const res = window.MAX_SHIELD.checkPasswordStrength(pwMatch[1]);
       const tipStr = res.tips.length ? ` Tips: ${res.tips.join(' ')}` : ' Great password hygiene.';
       say(`Offline password audit: ${res.rating}, entropy ${res.entropy} bits, estimated crack time ${res.crackTime}.${tipStr}`, 'max', 'en-IN');
@@ -833,7 +992,7 @@
 
     const setPinMatch = cleanText.match(/^set\s+pin\s+(\d{4})(?:\s+(\d{4}))?$/i);
     if (setPinMatch) {
-      window.MAX_UI?.addMessage('user', 'set pin ••••');
+      pushChat('user', 'set pin ••••');
       const res = await window.MAX_AGE_POLICY?.setPin(setPinMatch[1], setPinMatch[2]);
       say(res?.message || 'Age policy module not loaded.', res?.ok ? 'max' : 'alert', 'en-IN');
       return;
@@ -842,7 +1001,7 @@
     const modePinMatch = cleanText.match(/^(child|teen|adult|standard)\s+mode(?:\s+(\d{4}))?$/i);
     if (modePinMatch) {
       const targetTier = modePinMatch[1].toLowerCase() === 'standard' ? 'adult' : modePinMatch[1].toLowerCase();
-      window.MAX_UI?.addMessage('user', modePinMatch[2] ? `${targetTier} mode ••••` : `${targetTier} mode`);
+      pushChat('user', modePinMatch[2] ? `${targetTier} mode ••••` : `${targetTier} mode`);
       if (!window.MAX_AGE_POLICY) { say('Add age-policy.js to index.html to enable Age Policy tiers.', 'alert', 'en-IN'); return; }
       const res = await window.MAX_AGE_POLICY.setTier(targetTier, modePinMatch[2]);
       if (res.needsPin) {
@@ -857,18 +1016,20 @@
     }
 
     const preScrub = window.MAX_SHIELD?.scrubPrivacy(cleanText) || { cleanText, scrubbedCount: 0 };
-    window.MAX_UI?.addMessage('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
+    pushChat('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
 
-    // Panic Lockdown
     if (lower.includes('lockdown') || lower.includes('panic mode') || lower === 'panic' || /లాక్.?డౌన్|लॉकडाउन/.test(cleanText)) {
+      savedMessages = [];
+      window.MAX_AI?.clearHistory?.();
+      saveProgressToCloud(false);
       window.MAX_SHIELD?.triggerLockdown();
       return;
     }
 
-    // Reset or Customize "Sir" Title in Professional Mode
     if (/^(?:reset\s+(?:sir|title|name)|default\s+title)$/i.test(lower)) {
       const resetName = window.MAX_AI?.resetProTitle() || 'Sir';
       syncMoodButtonsUI();
+      scheduleProgressSave();
       say(`Title reset to default. I will address you as ${resetName}, ${resetName}.`);
       return;
     }
@@ -879,6 +1040,7 @@
     if (titleMatch) {
       const newTitle = window.MAX_AI?.setProTitle(titleMatch[1]) || 'Sir';
       syncMoodButtonsUI();
+      scheduleProgressSave();
       say(
         activeMood === 'professional'
           ? `Certainly. From now on, I will address you as ${newTitle}, ${newTitle}.`
@@ -899,7 +1061,6 @@
       return;
     }
 
-    // Smart Multilingual + Phonetic Shield Mode Switcher
     const mentionsShield =
       /\b(?:shield|sheild|shild|sealed|sheeld)\b/i.test(lower) ||
       /(?:షీల్డ్|శీల్డ్|షీల్|సీల్డ్|ఫీల్డ్|చీల్డ్|शील्ड|ஷீல்ட்|ಶೀಲ್ಡ್|ഷീൽഡ്)/.test(cleanText) ||
@@ -909,16 +1070,16 @@
 
     if (mentionsShield && wantsOff) {
       const ok = window.MAX_SHIELD?.setActive(false);
-      if (ok) say(localizedShieldReply(false));
+      if (ok) { scheduleProgressSave(); say(localizedShieldReply(false)); }
       return;
     }
     if (mentionsShield && (wantsOn || lower === 'shield' || lower === 'shield mode')) {
       window.MAX_SHIELD?.setActive(true);
+      scheduleProgressSave();
       say(localizedShieldReply(true));
       return;
     }
 
-    // Dual Persona Mode Switcher: Personal vs Professional (English + Telugu + Tenglish + Hindi)
     if (
       /\bpersonal\s+mode\b/i.test(lower) ||
       /^(?:switch|change)\s+to\s+personal$/i.test(lower) ||
@@ -936,10 +1097,10 @@
       return;
     }
 
-    // Global World-Language Switcher
     const targetLang = matchLanguageSwitch(cleanText);
     if (targetLang) {
       window.MAX_AI?.setLanguage(targetLang.name, targetLang.code);
+      scheduleProgressSave();
       if (targetLang.greeting) {
         say(targetLang.greeting, 'max', targetLang.code);
       } else {
@@ -951,7 +1112,6 @@
       return;
     }
 
-    // Active Dictation / Template Flow
     if (window.MAX_DOCS?.isDictating?.()) {
       const reply = window.MAX_DOCS.handleDictationInput(cleanText);
       if (reply) say(reply);
@@ -979,7 +1139,7 @@
       const pick = lower.match(/\b([abc])\b/)?.[1];
       const isRight = pick === item.answer || (item.keywords || []).some((kw) => lower.includes(kw));
       const feedback = isRight ? 'Correct answer!' : `Nice try! Correct option is ${item.answer.toUpperCase()}.`;
-      window.MAX_UI?.addMessage('max', enforceProTitle(feedback));
+      pushChat('max', enforceProTitle(feedback));
       if (isRight) quizState.score += 1;
       quizState.index += 1;
       if (quizState.index < quizState.items.length) askCurrentQuizQuestion();
@@ -1039,10 +1199,7 @@
     }
 
     if (preScrub.scrubbedCount > 0) {
-      window.MAX_UI?.addMessage(
-        'alert',
-        enforceProTitle(`AI Shield redacted ${preScrub.scrubbedCount} sensitive phone/ID value(s) before calling AI.`)
-      );
+      pushChat('alert', enforceProTitle(`AI Shield redacted ${preScrub.scrubbedCount} sensitive phone/ID value(s) before calling AI.`));
     }
 
     const aiReply = await window.MAX_AI?.ask(preScrub.cleanText);
@@ -1081,6 +1238,17 @@
 
     shieldBtn?.addEventListener('click', () => {
       window.MAX_SHIELD?.setActive(!window.MAX_SHIELD.isActive);
+      scheduleProgressSave();
+    });
+
+    document.querySelectorAll('button').forEach((btn) => {
+      if (btn.textContent.trim().toLowerCase() === 'clear') {
+        btn.addEventListener('click', () => {
+          savedMessages = [];
+          window.MAX_AI?.clearHistory?.();
+          saveProgressToCloud(false);
+        });
+      }
     });
 
     const submitText = () => {
@@ -1098,9 +1266,20 @@
       }
     });
 
+    // Save automatically to Cloudflare Database right when user clicks "X" or switches app on phone!
+    window.addEventListener('pagehide', () => saveProgressToCloud(true));
+    window.addEventListener('beforeunload', () => saveProgressToCloud(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveProgressToCloud(true);
+    });
+
     window.MAX_VOICE_IN?.onCommand((transcript, source) => handleInput(transcript, source));
+
+    // Restore previous progress from Local Cache + Cloudflare Database Server
+    restoreProgressOnBoot();
+
     window.MAX_UI?.addAuditLog(
-      `M.A.X. v2.5 Dual Modes ready (${activeMood.toUpperCase()} | ${savedLang?.name || 'English'}).`,
+      `M.A.X. v2.6 Mobile-HD Voice + Cloud DB Sync ready (${activeMood.toUpperCase()}).`,
       'safe'
     );
   });
