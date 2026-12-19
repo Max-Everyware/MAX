@@ -1,7 +1,21 @@
-/* M.A.X. v2.2 — Offline-First Router, Cloud Multilingual Voice (All World Languages) & Smart Tenglish/Telugu Commands */
+/* M.A.X. v2.3 — Offline-First Router + 4-Layer Global Voice TTS (Direct No-Referrer + Native + Cloud) */
 
 (function () {
   'use strict';
+
+  /* Strip Referer header so direct browser multilingual TTS MP3s never get blocked */
+  function ensureNoReferrerMeta() {
+    try {
+      let meta = document.querySelector('meta[name="referrer"]');
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.name = 'referrer';
+        document.head.appendChild(meta);
+      }
+      meta.content = 'no-referrer';
+    } catch (_) {}
+  }
+  ensureNoReferrerMeta();
 
   const WORLD_LANGUAGES = [
     { name: 'English', label: '🌐 English', code: 'en-IN', tts: 'en', aliases: ['english', 'eng', 'en'], greeting: 'Switched to English. How can I help you?' },
@@ -128,12 +142,39 @@
     return code.toLowerCase() === 'zh-cn' ? 'zh-CN' : code.split('-')[0].toLowerCase();
   }
 
-  /* ---- Global Cloud + Local Hybrid TTS (Speaks EVERY World Language on Windows & Android) ---- */
+  /* ---- 4-Layer Global Voice Engine (Native OS/Edge Neural -> Direct Googleapis -> Direct Google -> Cloudflare) ---- */
   function installGlobalTTS() {
     let cachedVoices = [];
     let isSpeakingNow = false;
     let speakRunId = 0;
-    let currentAudio = null;
+    let audioUnlocked = false;
+    const sharedAudio = new Audio();
+    sharedAudio.preload = 'auto';
+
+    // Unlock shared Audio player on first user tap/key so async AI replies never hit autoplay block
+    function unlockAudio() {
+      if (audioUnlocked || isSpeakingNow) return;
+      audioUnlocked = true;
+      try {
+        sharedAudio.muted = true;
+        sharedAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        const p = sharedAudio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            sharedAudio.pause();
+            sharedAudio.muted = false;
+          }).catch(() => {
+            sharedAudio.muted = false;
+          });
+        } else {
+          sharedAudio.muted = false;
+        }
+      } catch (_) {
+        sharedAudio.muted = false;
+      }
+    }
+    window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
 
     const refreshVoices = () => {
       if ('speechSynthesis' in window) {
@@ -145,16 +186,21 @@
       window.speechSynthesis.onvoiceschanged = refreshVoices;
     }
 
-    function pickNativeVoice(langCode) {
+    function pickNativeVoice(langCode, ttsLang) {
       if (!cachedVoices.length) refreshVoices();
       const target = String(langCode || 'en-IN').toLowerCase();
-      const base = target.split('-')[0];
+      const base = String(ttsLang || target.split('-')[0]).toLowerCase().split('-')[0];
+
       const exact = cachedVoices.filter((v) => v.lang.toLowerCase() === target);
-      if (exact.length) return exact.find((v) => /google|natural/i.test(v.name)) || exact[0];
+      if (exact.length) {
+        return exact.find((v) => /natural|online|google/i.test(v.name)) || exact[0];
+      }
       const prefix = cachedVoices.filter(
         (v) => v.lang.toLowerCase().startsWith(`${base}-`) || v.lang.toLowerCase() === base
       );
-      if (prefix.length) return prefix.find((v) => /google|natural/i.test(v.name)) || prefix[0];
+      if (prefix.length) {
+        return prefix.find((v) => /natural|online|google/i.test(v.name)) || prefix[0];
+      }
       return null;
     }
 
@@ -193,7 +239,6 @@
 
     function finishSpeaking() {
       isSpeakingNow = false;
-      currentAudio = null;
       if (!window.MAX_VOICE_IN?.isActive?.()) {
         window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
       }
@@ -202,15 +247,13 @@
     function stopAll() {
       speakRunId += 1;
       isSpeakingNow = false;
-      if (currentAudio) {
-        try {
-          currentAudio.onended = null;
-          currentAudio.onerror = null;
-          currentAudio.pause();
-          currentAudio.src = '';
-        } catch (_) {}
-        currentAudio = null;
-      }
+      try {
+        sharedAudio.onended = null;
+        sharedAudio.onerror = null;
+        sharedAudio.pause();
+        sharedAudio.removeAttribute('src');
+        sharedAudio.load();
+      } catch (_) {}
       if ('speechSynthesis' in window) {
         try { window.speechSynthesis.cancel(); } catch (_) {}
       }
@@ -220,12 +263,12 @@
       }
     }
 
-    function speakViaBrowserTTS(chunks, langCode, runId) {
+    function speakViaNativeVoice(chunks, voice, langCode, runId) {
       if (!('speechSynthesis' in window)) {
         finishSpeaking();
         return;
       }
-      const voice = pickNativeVoice(langCode);
+      window.MAX_UI?.addAuditLog(`Voice: Native (${voice ? voice.name : langCode})`, 'safe');
       const next = (idx) => {
         if (runId !== speakRunId) return;
         if (idx >= chunks.length) { finishSpeaking(); return; }
@@ -240,38 +283,72 @@
       next(0);
     }
 
-    function speakViaCloudAudio(chunks, ttsLang, fallbackLangCode, runId) {
+    function buildAudioUrls(chunk, ttsLang) {
+      const q = encodeURIComponent(chunk);
+      const tl = encodeURIComponent(ttsLang);
+      const urls = [
+        { label: 'Direct Google TTS (gtx)', url: `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&q=${q}` },
+        { label: 'Direct Google TTS (tw-ob)', url: `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${q}` }
+      ];
       const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
-      if (!proxyBase || !navigator.onLine) {
-        speakViaBrowserTTS(chunks, fallbackLangCode, runId);
+      if (proxyBase) {
+        urls.push({ label: 'Cloudflare TTS Proxy', url: `${proxyBase}/tts?tl=${tl}&q=${q}` });
+      }
+      return urls;
+    }
+
+    function speakViaMultiCloudAudio(chunks, ttsLang, runId) {
+      if (!navigator.onLine) {
+        window.MAX_UI?.addAuditLog('Offline mode: non-English voice requires Edge/Android OS voice pack.', 'warn');
+        finishSpeaking();
         return;
       }
 
-      const playNext = (idx) => {
+      let loggedSuccess = false;
+
+      const playChunk = (chunkIdx) => {
         if (runId !== speakRunId) return;
-        if (idx >= chunks.length) { finishSpeaking(); return; }
+        if (chunkIdx >= chunks.length) { finishSpeaking(); return; }
 
-        const audioUrl = `${proxyBase}/tts?tl=${encodeURIComponent(ttsLang)}&q=${encodeURIComponent(chunks[idx])}`;
-        const audio = new Audio(audioUrl);
-        currentAudio = audio;
+        const candidates = buildAudioUrls(chunks[chunkIdx], ttsLang);
 
-        audio.onended = () => playNext(idx + 1);
-        audio.onerror = () => {
-          // Graceful fallback to local TTS if cloud audio fails
+        const tryUrl = (urlIdx) => {
           if (runId !== speakRunId) return;
-          speakViaBrowserTTS(chunks.slice(idx), fallbackLangCode, runId);
+          if (urlIdx >= candidates.length) {
+            window.MAX_UI?.addAuditLog(
+              `Voice audio blocked (${ttsLang}). Brave Shields off cheyandi or Chrome/Edge lo open cheyandi.`,
+              'warn'
+            );
+            finishSpeaking();
+            return;
+          }
+
+          const candidate = candidates[urlIdx];
+          sharedAudio.muted = false;
+          sharedAudio.onended = () => playChunk(chunkIdx + 1);
+          sharedAudio.onerror = () => tryUrl(urlIdx + 1);
+          sharedAudio.src = candidate.url;
+          sharedAudio.load();
+
+          const playPromise = sharedAudio.play();
+          if (playPromise && typeof playPromise.then === 'function') {
+            playPromise
+              .then(() => {
+                if (!loggedSuccess && runId === speakRunId) {
+                  loggedSuccess = true;
+                  window.MAX_UI?.addAuditLog(`Voice OK: ${candidate.label} (${ttsLang})`, 'safe');
+                }
+              })
+              .catch(() => {
+                tryUrl(urlIdx + 1);
+              });
+          }
         };
 
-        const playPromise = audio.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch(() => {
-            if (runId !== speakRunId) return;
-            speakViaBrowserTTS(chunks.slice(idx), fallbackLangCode, runId);
-          });
-        }
+        tryUrl(0);
       };
 
-      playNext(0);
+      playChunk(0);
     }
 
     function speakGlobal(text, forcedLangCode) {
@@ -283,20 +360,24 @@
       const saved = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
       const langCode = forcedLangCode || saved.code || 'en-IN';
       const ttsLang = detectScriptLang(clean, langCode);
-      const chunks = splitIntoChunks(clean, 165);
+
+      // Keep chunks <= 95 chars for non-Latin scripts so UTF-8 URL never overflows
+      const isNonLatin = /[^\u0000-\u007F]/.test(clean);
+      const chunks = splitIntoChunks(clean, isNonLatin ? 95 : 165);
       if (!chunks.length) return;
 
       isSpeakingNow = true;
       window.MAX_UI?.setState('speaking');
 
-      // Use Cloud Neural/Standard TTS for ALL non-English languages (fixes silent Windows TTS!)
-      // Use fast native OS voice for English (offline-capable)
-      const isEnglish = ttsLang === 'en';
-      if (isEnglish && pickNativeVoice(langCode)) {
-        speakViaBrowserTTS(chunks, langCode, runId);
-      } else {
-        speakViaCloudAudio(chunks, ttsLang, langCode, runId);
+      // Layer 1: Use Native Voice ONLY if the device/browser genuinely has a matching voice (e.g., Edge Neural Telugu, Android Google TTS, or English)
+      const nativeVoice = pickNativeVoice(langCode, ttsLang);
+      if (nativeVoice) {
+        speakViaNativeVoice(chunks, nativeVoice, langCode, runId);
+        return;
       }
+
+      // Layer 2-4: Direct residential-IP multilingual MP3 TTS (works for Telugu, Hindi, Kannada, Tamil, Japanese, etc. even on Windows!)
+      speakViaMultiCloudAudio(chunks, ttsLang, runId);
     }
 
     window.MAX_VOICE = Object.assign(window.MAX_VOICE || {}, {
@@ -738,7 +819,7 @@
       return;
     }
 
-    // Persona Mood commands (English + Tenglish)
+    // Persona Mood commands
     if (/\bstudy\s+mode\b/i.test(lower)) { switchMood('study'); return; }
     if (/\bbro\s+mode\b/i.test(lower)) { switchMood('bro'); return; }
     if (/\bstage\s+mode\b/i.test(lower)) { switchMood('stage'); return; }
@@ -932,6 +1013,6 @@
       handleInput(transcript, source);
     });
 
-    window.MAX_UI?.addAuditLog(`M.A.X. v2.2 Multilingual Voice + Cloud TTS ready (${savedLang?.name || 'English'}).`, 'safe');
+    window.MAX_UI?.addAuditLog(`M.A.X. v2.3 4-Layer Global Voice ready (${savedLang?.name || 'English'}).`, 'safe');
   });
 })();
