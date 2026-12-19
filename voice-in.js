@@ -1,34 +1,33 @@
-/* M.A.X. v2.1 — Reliable Multilingual Voice Input (Desktop + Android Chrome Optimized) */
+/* M.A.X. v2.4 — HD Whisper AI Voice Input (Auto-Silence Stop + Brave/Chrome/Edge + Offline Fallback) */
 
 (function () {
   'use strict';
 
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-  let recognition = null;
-  let active = false;
   let currentLang = 'en-IN';
   let commandCallback = null;
-  let finalTranscript = '';
-  let lastInterim = '';
-  let dispatched = false;
+  let active = false;
   let prevOrbLabel = 'SYSTEM READY';
+
+  // HD Whisper MediaRecorder state
+  let mediaStream = null;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let audioCtx = null;
+  let vadInterval = null;
+  let maxTimer = null;
+  let cancelUpload = false;
+  let hasSpoken = false;
+
+  // Offline Web Speech fallback state
+  let recognition = null;
 
   try {
     currentLang = localStorage.getItem('MAX_LANG_CODE') || 'en-IN';
   } catch (_) {}
 
-  function isSupported() {
-    return Boolean(SpeechRec);
-  }
-
-  async function isBraveBrowser() {
-    try {
-      return Boolean(navigator.brave && (await navigator.brave.isBrave()));
-    } catch (_) {
-      return false;
-    }
-  }
+  const HALLUCINATION_RE = /^(?:thank you\.?|thanks for watching\.?|you|bye\.?|subtitles.*|mbc.*|\.+|\s*)$/i;
 
   function setOrbText(text) {
     const el = document.getElementById('orb-label');
@@ -45,119 +44,264 @@
     return currentLang;
   }
 
+  function isSupported() {
+    return Boolean((navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder) || SpeechRec);
+  }
+
   function dispatch(text) {
     const clean = String(text || '').trim();
-    if (!clean || dispatched || typeof commandCallback !== 'function') return;
-    dispatched = true;
+    if (!clean || HALLUCINATION_RE.test(clean) || typeof commandCallback !== 'function') return;
     const stripped = clean.replace(/^\b(?:hey\s+)?max\b[,\s]*/i, '').trim() || clean;
     commandCallback(stripped, 'voice');
   }
 
-  function finishSession() {
+  function resetUI() {
     active = false;
-    recognition = null;
     if (!window.MAX_VOICE?.isSpeaking?.()) {
       window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
       setOrbText(prevOrbLabel || 'SYSTEM READY');
     }
   }
 
-  function start() {
-    if (!isSupported()) {
+  function cleanupAudioHardware() {
+    if (vadInterval) { clearInterval(vadInterval); vadInterval = null; }
+    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+    if (audioCtx) {
+      try { audioCtx.close(); } catch (_) {}
+      audioCtx = null;
+    }
+    if (mediaStream) {
+      try { mediaStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      mediaStream = null;
+    }
+    mediaRecorder = null;
+  }
+
+  function pickMimeType() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return { mime: '', ext: 'webm' };
+    const options = [
+      { mime: 'audio/webm;codecs=opus', ext: 'webm' },
+      { mime: 'audio/webm', ext: 'webm' },
+      { mime: 'audio/mp4', ext: 'mp4' },
+      { mime: 'audio/ogg;codecs=opus', ext: 'ogg' }
+    ];
+    for (const o of options) {
+      if (MediaRecorder.isTypeSupported(o.mime)) return o;
+    }
+    return { mime: '', ext: 'webm' };
+  }
+
+  async function transcribeWithWhisper(blob, ext) {
+    const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+    if (!proxyBase) return '';
+
+    const savedLang = window.MAX_AI?.getLanguage?.() || { name: 'English', code: currentLang };
+    const langParam = savedLang.name.toLowerCase() === 'tenglish' ? 'auto' : (savedLang.code || currentLang || 'en-IN');
+
+    setOrbText('UNDERSTANDING...');
+    try {
+      const res = await fetch(
+        `${proxyBase}/stt?lang=${encodeURIComponent(langParam)}&ext=${encodeURIComponent(ext)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': blob.type || 'audio/webm' },
+          body: blob
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.MAX_UI?.addAuditLog(`HD Voice warning: ${data.error || `HTTP ${res.status}`}`, 'warn');
+        return '';
+      }
+      const text = String(data.text || '').trim();
+      if (text && !HALLUCINATION_RE.test(text)) {
+        window.MAX_UI?.addAuditLog(`Voice Input OK: Whisper HD (${langParam}) [Slot #${data.keySlot || 1}]`, 'safe');
+        return text;
+      }
+      window.MAX_UI?.addAuditLog('Mic heard no clear speech — tap Talk and speak closer.', 'warn');
+      return '';
+    } catch (err) {
+      window.MAX_UI?.addAuditLog(`HD Voice error: ${err?.message || 'network'}`, 'warn');
+      return '';
+    }
+  }
+
+  async function startWhisperRecording() {
+    const { mime, ext } = pickMimeType();
+    cancelUpload = false;
+    hasSpoken = false;
+    audioChunks = [];
+
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+    } catch (err) {
       window.MAX_UI?.addMessage(
         'alert',
-        'Voice input ee browser lo support ledhu bro. Google Chrome or Microsoft Edge lo open cheyandi.'
+        'Mic permission blocked! Address bar lo Lock icon click chesi Microphone -> Allow chesi refresh cheyandi.'
       );
+      window.MAX_UI?.addAuditLog(`Mic denied: ${err?.name || 'permission'}`, 'danger');
+      resetUI();
       return false;
     }
 
-    // Stop any ongoing speech first so mic never fights speaker output
-    window.MAX_VOICE?.stop?.();
+    try {
+      mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+    } catch (_) {
+      cleanupAudioHardware();
+      return startBrowserFallback();
+    }
 
-    if (active && recognition) {
-      stop();
+    active = true;
+    window.MAX_UI?.setState('listening');
+    setOrbText('LISTENING (HD)...');
+
+    const startTime = Date.now();
+    let lastSoundTime = startTime;
+    let loudFrames = 0;
+
+    // Auto-silence detection so user does NOT have to press Stop manually
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(mediaStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+
+      const dataArr = new Uint8Array(analyser.fftSize);
+      vadInterval = setInterval(() => {
+        if (!active || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+        analyser.getByteTimeDomainData(dataArr);
+        let sum = 0;
+        for (let i = 0; i < dataArr.length; i += 1) {
+          const v = (dataArr[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / dataArr.length);
+        const now = Date.now();
+
+        if (rms > 0.016) {
+          loudFrames += 1;
+          lastSoundTime = now;
+          if (loudFrames >= 2 && !hasSpoken) {
+            hasSpoken = true;
+            setOrbText('HEARING YOU... (tap to send)');
+          }
+        }
+
+        // Auto-stop 1.3s after user stops speaking, or 5.5s if completely silent
+        if (hasSpoken && now - lastSoundTime > 1300) {
+          finishWhisperRecording(false);
+        } else if (!hasSpoken && now - startTime > 5500) {
+          window.MAX_UI?.addAuditLog('Mic heard no speech — tap Talk and speak closer.', 'warn');
+          finishWhisperRecording(true);
+        }
+      }, 90);
+    } catch (_) {
+      // If AudioContext unavailable, allow manual tap to stop or 8s max
+      hasSpoken = true;
+    }
+
+    // 14s safety max duration
+    maxTimer = setTimeout(() => {
+      if (active) finishWhisperRecording(false);
+    }, 14000);
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) audioChunks.push(e.data);
+    };
+
+    mediaRecorder.onstop = async () => {
+      const shouldSkip = cancelUpload || !audioChunks.length;
+      const recordedBlob = new Blob(audioChunks, { type: mime || 'audio/webm' });
+      cleanupAudioHardware();
+
+      if (shouldSkip || recordedBlob.size < 600) {
+        resetUI();
+        return;
+      }
+
+      const transcript = await transcribeWithWhisper(recordedBlob, ext);
+      resetUI();
+      if (transcript) {
+        dispatch(transcript);
+      }
+    };
+
+    mediaRecorder.start(250);
+    return true;
+  }
+
+  function finishWhisperRecording(abortWithoutSend) {
+    cancelUpload = Boolean(abortWithoutSend);
+    active = false;
+    if (vadInterval) { clearInterval(vadInterval); vadInterval = null; }
+    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      try {
+        mediaRecorder.stop();
+        return;
+      } catch (_) {}
+    }
+    cleanupAudioHardware();
+    resetUI();
+  }
+
+  /* Offline / No-Proxy Fallback using Browser Web Speech API */
+  function startBrowserFallback() {
+    if (!SpeechRec) {
+      window.MAX_UI?.addMessage('alert', 'Voice input offline mode requires Google Chrome or Edge.');
+      resetUI();
       return false;
     }
 
-    const orbEl = document.getElementById('orb-label');
-    if (orbEl && orbEl.textContent && !orbEl.textContent.startsWith('LISTENING')) {
-      prevOrbLabel = orbEl.textContent;
-    }
-
-    finalTranscript = '';
-    lastInterim = '';
-    dispatched = false;
+    let finalText = '';
+    let interimText = '';
+    let sent = false;
 
     const rec = new SpeechRec();
     rec.lang = currentLang || 'en-IN';
-    rec.continuous = false; // Crisp single-turn capture (prevents Android Chrome & loop crashes)
+    rec.continuous = false;
     rec.interimResults = true;
-    rec.maxAlternatives = 1;
+    rec.maxAlternatives = 3;
 
     recognition = rec;
     active = true;
 
     rec.onstart = () => {
       window.MAX_UI?.setState('listening');
-      setOrbText(`LISTENING (${rec.lang})...`);
+      setOrbText(`LISTENING OFFLINE (${rec.lang})...`);
     };
-
     rec.onresult = (event) => {
-      let interim = '';
+      interimText = '';
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const res = event.results[i];
         const part = res[0]?.transcript || '';
-        if (res.isFinal) {
-          finalTranscript += `${part} `;
-        } else {
-          interim += part;
-        }
+        if (res.isFinal) finalText += `${part} `;
+        else interimText += part;
       }
-      if (interim.trim()) {
-        lastInterim = interim.trim();
-        setOrbText(`"${lastInterim.slice(0, 34)}${lastInterim.length > 34 ? '...' : ''}"`);
-      } else if (finalTranscript.trim()) {
-        setOrbText(`"${finalTranscript.trim().slice(0, 34)}"`);
-      }
+      const preview = (interimText || finalText).trim();
+      if (preview) setOrbText(`"${preview.slice(0, 32)}"`);
     };
-
-    rec.onerror = async (event) => {
-      const err = event?.error || 'unknown';
-      if (err === 'aborted') return;
-
-      if (err === 'not-allowed' || err === 'service-not-allowed') {
-        window.MAX_UI?.addMessage(
-          'alert',
-          'Mic permission blocked! Address bar lo Lock/Site Settings icon click chesi Microphone -> Allow chesi page refresh cheyandi.'
-        );
-        window.MAX_UI?.addAuditLog(`Mic error: ${err}`, 'danger');
-      } else if (err === 'audio-capture') {
-        window.MAX_UI?.addMessage(
-          'alert',
-          'Microphone detect avaledhu bro. Laptop/Phone mic connect ayindho ledo check cheyandi.'
-        );
-        window.MAX_UI?.addAuditLog('Mic error: audio-capture (no mic found)', 'danger');
-      } else if (err === 'network') {
-        const brave = await isBraveBrowser();
-        window.MAX_UI?.addMessage(
-          'alert',
-          brave
-            ? 'Brave browser Web Speech voice servers ni block chesthundhi bro! Ee link ni Google Chrome or Edge lo open cheyandi — voice instant ga pani chesthundhi.'
-            : 'Voice recognition network error vachindhi. Google Chrome lo stable internet tho malli Talk tap cheyandi.'
-        );
-        window.MAX_UI?.addAuditLog(`Mic network error${brave ? ' (Brave blocked)' : ''}`, 'danger');
-      } else if (err === 'no-speech') {
-        window.MAX_UI?.addAuditLog('Mic heard no speech — tap Talk and speak closer.', 'warn');
-      } else {
-        window.MAX_UI?.addAuditLog(`Mic error: ${err}`, 'warn');
+    rec.onerror = (e) => {
+      if (e?.error !== 'aborted') {
+        window.MAX_UI?.addAuditLog(`Offline mic error: ${e?.error || 'unknown'}`, 'warn');
       }
-      finishSession();
+      recognition = null;
+      resetUI();
     };
-
     rec.onend = () => {
-      const captured = (finalTranscript || lastInterim).trim();
-      finishSession();
-      if (captured) {
+      const captured = (finalText || interimText).trim();
+      recognition = null;
+      resetUI();
+      if (captured && !sent) {
+        sent = true;
         dispatch(captured);
       }
     };
@@ -165,31 +309,62 @@
     try {
       rec.start();
       return true;
-    } catch (e) {
-      window.MAX_UI?.addAuditLog(`Mic start error: ${e?.message || 'busy'}`, 'warn');
-      finishSession();
+    } catch (_) {
+      recognition = null;
+      resetUI();
       return false;
     }
   }
 
-  function stop() {
-    active = false;
-    if (recognition) {
-      try {
-        recognition.abort();
-      } catch (_) {
-        try { recognition.stop(); } catch (__) {}
-      }
-      recognition = null;
-    }
-    finishSession();
-  }
+  function start() {
+    window.MAX_VOICE?.stop?.();
 
-  function toggle() {
-    if (active) {
+    // If currently recording HD audio, tapping Talk again sends immediately!
+    if (active && mediaRecorder && mediaRecorder.state === 'recording') {
+      hasSpoken = true;
+      finishWhisperRecording(false);
+      return false;
+    }
+    if (active && recognition) {
       stop();
       return false;
     }
+
+    const orbEl = document.getElementById('orb-label');
+    if (orbEl && orbEl.textContent && !/LISTENING|HEARING|UNDERSTANDING/.test(orbEl.textContent)) {
+      prevOrbLabel = orbEl.textContent;
+    }
+
+    const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+    const canUseWhisper = Boolean(
+      navigator.onLine &&
+      proxyBase &&
+      navigator.mediaDevices &&
+      navigator.mediaDevices.getUserMedia &&
+      window.MediaRecorder
+    );
+
+    if (canUseWhisper) {
+      startWhisperRecording();
+      return true;
+    }
+    return startBrowserFallback();
+  }
+
+  function stop() {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      finishWhisperRecording(true);
+      return;
+    }
+    if (recognition) {
+      try { recognition.abort(); } catch (_) {}
+      recognition = null;
+    }
+    cleanupAudioHardware();
+    resetUI();
+  }
+
+  function toggle() {
     return start();
   }
 
