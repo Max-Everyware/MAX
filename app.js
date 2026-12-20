@@ -858,28 +858,37 @@
       return { blocked: false };
     };
     const bridge = window.MaxDeviceBridge;
+    const capDevice = window.Capacitor?.Plugins?.DeviceControl;
     const hasAction = /\b(turn|switch|toggle|set|open|check|show|get|what(?:'s| is)\s+my|increase|decrease|raise|lower|mute)\b/i.test(lower);
 
     if (/\b(?:flashlight|torch)\b|ఫ్లాష్.?లైట్|టార్చ్/i.test(lower) && (hasAction || /\b(on|off)\b|ఆన్|ఆఫ్/i.test(lower))) {
       const on = !/\boff\b|ఆఫ్|ఆపేయ్/.test(lower);
+      if (capDevice?.setFlashlight) { capDevice.setFlashlight({ on }).catch(() => {}); return `Flashlight turned ${on ? 'ON' : 'OFF'}!`; }
       if (bridge?.setTorch) { bridge.setTorch(on); return `Flashlight turned ${on ? 'ON' : 'OFF'} offline.`; }
       return `Offline router matched: Flashlight ${on ? 'ON' : 'OFF'}. (Connect Android APK bridge for hardware torch.)`;
     }
     if (lower.includes('volume up') || lower.includes('increase volume')) {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'up' }).catch(() => {}); return 'Volume increased.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('up'); return 'Volume increased.'; }
       return 'Offline router matched: Volume UP (requires Android APK bridge).';
     }
     if (lower.includes('volume down') || lower.includes('decrease volume')) {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'down' }).catch(() => {}); return 'Volume decreased.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('down'); return 'Volume decreased.'; }
       return 'Offline router matched: Volume DOWN (requires Android APK bridge).';
     }
     if (lower.includes('mute volume') || lower === 'mute') {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'mute' }).catch(() => {}); return 'Device muted.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('mute'); return 'Device muted.'; }
       return 'Offline router matched: Mute (requires Android APK bridge).';
     }
     if (/\bbrightness\b/i.test(lower) && (hasAction || /\d{1,3}\s*%?|\b(low|high|max|min|up|down)\b/i.test(lower))) {
       const numMatch = lower.match(/\d{1,3}/);
       const val = numMatch ? Math.min(100, Number(numMatch[0])) : lower.includes('low') ? 20 : 90;
+      if (capDevice?.setBrightness) {
+        capDevice.setBrightness({ level: val }).catch(() => {});
+        return `Brightness set to ${val} percent.`;
+      }
       if (bridge?.setBrightness) { bridge.setBrightness(val); return `Brightness set to ${val} percent.`; }
       return `Offline router matched: Brightness ${val}% (requires Android APK bridge).`;
     }
@@ -898,14 +907,22 @@
       return 'Battery info unavailable in this browser.';
     }
     if (/\b(?:wifi|wi-fi|bluetooth)\b/i.test(lower) && /\b(open|turn|switch|toggle|settings|panel|on|off)\b/i.test(lower)) {
+      if (capDevice?.autoToggle) {
+        const target = lower.includes('bluetooth') ? 'bluetooth' : 'wifi';
+        const turnOn = !/\boff\b|ఆఫ్|ఆపేయ్/.test(lower);
+        capDevice.autoToggle({ target, on: turnOn }).catch(() => {});
+        return `${target === 'bluetooth' ? 'Bluetooth' : 'Wi-Fi'} ${turnOn ? 'ON' : 'OFF'} chesthunna bro!`;
+      }
       if (bridge?.openConnectivityPanel) { bridge.openConnectivityPanel(); return 'Opening connectivity panel.'; }
       return 'Offline router matched: Connectivity panel (available inside Android APK).';
     }
     if (lower.includes('go home') || lower.includes('home screen')) {
+      if (capDevice?.performGlobalAction) { capDevice.performGlobalAction({ action: 'home' }).catch(() => {}); return 'Returning home.'; }
       if (bridge?.performGlobalAction) { bridge.performGlobalAction('home'); return 'Returning home.'; }
       return 'Offline router matched: Home action (requires Android Accessibility bridge).';
     }
     if (lower.includes('go back')) {
+      if (capDevice?.performGlobalAction) { capDevice.performGlobalAction({ action: 'back' }).catch(() => {}); return 'Going back.'; }
       if (bridge?.performGlobalAction) { bridge.performGlobalAction('back'); return 'Going back.'; }
       return 'Offline router matched: Back action (requires Android Accessibility bridge).';
     }
