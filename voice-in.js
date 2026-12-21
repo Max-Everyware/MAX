@@ -1,27 +1,21 @@
-/* M.A.X. v3.0 — Mobile-HD Whisper Voice Input (APK-Safe + Double-Tap Lock + Network Timeout) */
+/* M.A.X. v3.0 — Instant Native Voice Input + Whisper Fallback + Anti-Stuck Lock */
 
 (function () {
   'use strict';
 
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
   let currentLang = 'en-IN';
   let commandCallback = null;
   let active = false;
   let starting = false;
   let startToken = 0;
-  let prevOrbLabel = 'READY';
 
+  let recognition = null;
   let mediaStream = null;
   let mediaRecorder = null;
   let audioChunks = [];
-  let audioCtx = null;
-  let vadInterval = null;
   let maxTimer = null;
-  let cancelUpload = false;
-  let hasSpoken = false;
-  let recognition = null;
 
   try {
     currentLang = localStorage.getItem('MAX_LANG_CODE') || 'en-IN';
@@ -43,325 +37,98 @@
   }
 
   function isSupported() {
-    return Boolean((navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder) || SpeechRec);
+    return Boolean(SpeechRec || (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder));
   }
 
   function dispatch(text) {
     const clean = String(text || '').trim();
     if (!clean || HALLUCINATION_RE.test(clean) || typeof commandCallback !== 'function') return;
     const stripped = clean.replace(/^\b(?:hey\s+)?max\b[,\s]*/i, '').trim() || clean;
+    window.MAX_VOICE_HUD?.set?.('thinking');
     commandCallback(stripped, 'voice');
   }
 
-  function resetUI() {
-    active = false;
-    starting = false;
-    if (!window.MAX_VOICE?.isSpeaking?.()) {
-      window.MAX_UI?.setState(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
-      setOrbText(prevOrbLabel || 'READY');
-    }
-  }
-
   function cleanupAudioHardware() {
-    if (vadInterval) { clearInterval(vadInterval); vadInterval = null; }
-    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
-    if (audioCtx) {
-      try { audioCtx.close(); } catch (_) {}
-      audioCtx = null;
+    if (maxTimer) {
+      clearTimeout(maxTimer);
+      maxTimer = null;
     }
     if (mediaStream) {
       try { mediaStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
       mediaStream = null;
     }
     mediaRecorder = null;
-  }
-
-  function pickMimeType() {
-    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return { mime: '', ext: 'webm' };
-    const options = [
-      { mime: 'audio/webm;codecs=opus', ext: 'webm' },
-      { mime: 'audio/mp4', ext: 'mp4' },
-      { mime: 'audio/webm', ext: 'webm' },
-      { mime: 'audio/ogg;codecs=opus', ext: 'ogg' }
-    ];
-    for (const o of options) {
-      if (MediaRecorder.isTypeSupported(o.mime)) return o;
-    }
-    return { mime: '', ext: 'webm' };
-  }
-
-  async function transcribeWithWhisper(blob, ext) {
-    const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
-    if (!proxyBase) return '';
-
-    const savedLang = window.MAX_AI?.getLanguage?.() || { name: 'English', code: currentLang };
-    const langParam = savedLang.name.toLowerCase() === 'tenglish' ? 'auto' : (savedLang.code || currentLang || 'en-IN');
-
-    setOrbText('UNDERSTANDING...');
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
-
-    try {
-      const res = await fetch(
-        `${proxyBase}/stt?lang=${encodeURIComponent(langParam)}&ext=${encodeURIComponent(ext)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': blob.type || 'audio/webm' },
-          signal: controller.signal,
-          body: blob
-        }
-      );
-      clearTimeout(timeoutId);
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        window.MAX_UI?.addAuditLog(`HD Voice warning: ${data.error || `HTTP ${res.status}`}`, 'warn');
-        return '';
-      }
-      const text = String(data.text || '').trim();
-      if (text && !HALLUCINATION_RE.test(text)) {
-        window.MAX_UI?.addAuditLog(
-          `Voice Input OK: Whisper HD${IS_MOBILE ? ' Mobile' : ''} (${langParam}) [Slot #${data.keySlot || 1}]`,
-          'safe'
-        );
-        return text;
-      }
-      window.MAX_UI?.addAuditLog('Mic heard no clear speech — tap Mic and speak closer.', 'warn');
-      return '';
-    } catch (err) {
-      clearTimeout(timeoutId);
-      const msg = err?.name === 'AbortError' ? 'Voice upload timeout (20s)' : (err?.message || 'network');
-      window.MAX_UI?.addAuditLog(`HD Voice error: ${msg}`, 'warn');
-      return '';
-    }
-  }
-
-  async function startWhisperRecording() {
-    if (starting) return false;
-    starting = true;
-    const myToken = ++startToken;
-
-    const { mime, ext } = pickMimeType();
-    cancelUpload = false;
-    hasSpoken = false;
     audioChunks = [];
-
-    if (IS_MOBILE) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
-
-    if (myToken !== startToken) {
-      starting = false;
-      return false;
-    }
-
-    // Android fix: echoCancellation:false keeps crisp HD wideband mic instead of 8kHz call mode
-    const audioConstraints = IS_MOBILE
-      ? {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: true,
-          channelCount: 1
-        }
-      : {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1
-        };
-
-    try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-    } catch (err) {
-      window.MAX_UI?.addMessage(
-        'alert',
-        'Microphone permission blocked! App Settings / Browser Lock icon lo Microphone -> Allow cheyandi.'
-      );
-      window.MAX_UI?.addAuditLog(`Mic denied: ${err?.name || 'permission'}`, 'danger');
-      resetUI();
-      return false;
-    }
-
-    // If user hit Stop while getUserMedia was resolving, immediately release mic
-    if (myToken !== startToken) {
-      cleanupAudioHardware();
-      resetUI();
-      return false;
-    }
-
-    try {
-      const recOpts = mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 };
-      mediaRecorder = new MediaRecorder(mediaStream, recOpts);
-    } catch (_) {
-      try {
-        mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
-      } catch (__) {
-        cleanupAudioHardware();
-        starting = false;
-        return startBrowserFallback();
-      }
-    }
-
-    starting = false;
-    active = true;
-    window.MAX_UI?.setState('listening');
-    setOrbText(IS_MOBILE ? 'LISTENING HD...' : 'LISTENING (HD)...');
-
-    const startTime = Date.now();
-    let lastSoundTime = startTime;
-    let loudFrames = 0;
-    let ambientSamples = [];
-    let noiseFloor = 0.014;
-
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AudioCtx();
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume().catch(() => {});
-      }
-
-      const source = audioCtx.createMediaStreamSource(mediaStream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      source.connect(analyser);
-
-      const dataArr = new Uint8Array(analyser.fftSize);
-      const silenceStopMs = IS_MOBILE ? 1550 : 1300;
-
-      vadInterval = setInterval(() => {
-        if (!active || !mediaRecorder || mediaRecorder.state !== 'recording') return;
-        analyser.getByteTimeDomainData(dataArr);
-        let sum = 0;
-        for (let i = 0; i < dataArr.length; i += 1) {
-          const v = (dataArr[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / dataArr.length);
-        const now = Date.now();
-
-        if (now - startTime < 350) {
-          ambientSamples.push(rms);
-          const avg = ambientSamples.reduce((a, b) => a + b, 0) / ambientSamples.length;
-          noiseFloor = Math.max(0.012, Math.min(0.06, avg * 1.8 + 0.008));
-          return;
-        }
-
-        if (rms > noiseFloor) {
-          loudFrames += 1;
-          lastSoundTime = now;
-          if (loudFrames >= 2 && !hasSpoken) {
-            hasSpoken = true;
-            setOrbText('HEARING YOU...');
-          }
-        }
-
-        if (hasSpoken && now - lastSoundTime > silenceStopMs) {
-          finishWhisperRecording(false);
-        } else if (!hasSpoken && now - startTime > 6500) {
-          window.MAX_UI?.addAuditLog('Mic heard no speech — tap Mic and speak closer.', 'warn');
-          finishWhisperRecording(true);
-        }
-      }, 90);
-    } catch (_) {
-      hasSpoken = true;
-    }
-
-    maxTimer = setTimeout(() => {
-      if (active) finishWhisperRecording(false);
-    }, 15000);
-
-    mediaRecorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) audioChunks.push(e.data);
-    };
-
-    mediaRecorder.onstop = async () => {
-      const shouldSkip = cancelUpload || !audioChunks.length;
-      const recordedBlob = new Blob(audioChunks, { type: mime || 'audio/webm' });
-      cleanupAudioHardware();
-
-      if (shouldSkip || recordedBlob.size < 600) {
-        resetUI();
-        return;
-      }
-
-      const transcript = await transcribeWithWhisper(recordedBlob, ext);
-      resetUI();
-      if (transcript) dispatch(transcript);
-    };
-
-    mediaRecorder.start();
-    return true;
   }
 
-  function finishWhisperRecording(abortWithoutSend) {
-    cancelUpload = Boolean(abortWithoutSend);
+  function resetUI() {
     active = false;
     starting = false;
-    if (vadInterval) { clearInterval(vadInterval); vadInterval = null; }
-    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      try {
-        mediaRecorder.stop();
-        return;
-      } catch (_) {}
+    setOrbText('READY');
+    if (!window.MAX_VOICE?.isSpeaking?.()) {
+      window.MAX_VOICE_HUD?.set?.('idle');
+      window.MAX_UI?.setState?.(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');
     }
-    cleanupAudioHardware();
-    resetUI();
   }
 
-  function startBrowserFallback() {
-    if (!SpeechRec) {
-      window.MAX_UI?.addMessage('alert', 'Offline voice recognition unavailable here. Connect to internet for HD Whisper Voice.');
-      resetUI();
-      return false;
-    }
-
-    let finalText = '';
-    let interimText = '';
-    let sent = false;
-
-    const rec = new SpeechRec();
-    rec.lang = currentLang || 'en-IN';
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.maxAlternatives = 3;
-
-    recognition = rec;
-    active = true;
-
-    rec.onstart = () => {
-      window.MAX_UI?.setState('listening');
-      setOrbText(`LISTENING OFFLINE (${rec.lang})...`);
-    };
-    rec.onresult = (event) => {
-      interimText = '';
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const res = event.results[i];
-        const part = res[0]?.transcript || '';
-        if (res.isFinal) finalText += `${part} `;
-        else interimText += part;
-      }
-      const preview = (interimText || finalText).trim();
-      if (preview) setOrbText(`"${preview.slice(0, 32)}"`);
-    };
-    rec.onerror = (e) => {
-      if (e?.error !== 'aborted') {
-        window.MAX_UI?.addAuditLog(`Offline mic error: ${e?.error || 'unknown'}`, 'warn');
-      }
-      recognition = null;
-      resetUI();
-    };
-    rec.onend = () => {
-      const captured = (finalText || interimText).trim();
-      recognition = null;
-      resetUI();
-      if (captured && !sent) {
-        sent = true;
-        dispatch(captured);
-      }
-    };
+  function startNativeRecognition() {
+    if (!SpeechRec) return false;
+    const myToken = ++startToken;
+    starting = true;
 
     try {
+      if (recognition) {
+        try { recognition.abort(); } catch (_) {}
+        recognition = null;
+      }
+
+      const rec = new SpeechRec();
+      recognition = rec;
+      rec.lang = currentLang || 'en-IN';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+
+      rec.onstart = () => {
+        if (myToken !== startToken) return;
+        starting = false;
+        active = true;
+        setOrbText('LISTENING');
+        window.MAX_VOICE_HUD?.set?.('listening');
+        window.MAX_UI?.setState?.('listening');
+      };
+
+      rec.onresult = (event) => {
+        if (myToken !== startToken) return;
+        const transcript = event?.results?.[0]?.[0]?.transcript || '';
+        active = false;
+        starting = false;
+        if (transcript.trim()) {
+          dispatch(transcript);
+        } else {
+          resetUI();
+        }
+      };
+
+      rec.onerror = () => {
+        if (myToken !== startToken) return;
+        recognition = null;
+        resetUI();
+      };
+
+      rec.onend = () => {
+        if (myToken !== startToken) return;
+        recognition = null;
+        if (active || starting) resetUI();
+      };
+
+      // Safety auto-reset if WebView mic hangs for >10s
+      maxTimer = setTimeout(() => {
+        if (myToken === startToken && (active || starting)) {
+          stop();
+        }
+      }, 10000);
+
       rec.start();
       return true;
     } catch (_) {
@@ -371,25 +138,79 @@
     }
   }
 
-  function start() {
-    if (starting) return false;
-    window.MAX_VOICE?.stop?.();
+  async function startWhisperRecording() {
+    const myToken = ++startToken;
+    starting = true;
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (myToken !== startToken) {
+        cleanupAudioHardware();
+        return;
+      }
+      audioChunks = [];
+      mediaRecorder = new MediaRecorder(mediaStream);
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunks.push(e.data);
+      };
+      mediaRecorder.onstop = async () => {
+        const blob = new Blob(audioChunks, { type: 'audio/webm' });
+        cleanupAudioHardware();
+        if (!blob.size || myToken !== startToken) {
+          resetUI();
+          return;
+        }
+        window.MAX_VOICE_HUD?.set?.('thinking');
+        try {
+          const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
+          const form = new FormData();
+          form.append('file', blob, 'audio.webm');
+          form.append('language', (currentLang || 'en').split('-')[0]);
+          const res = await fetch(`${proxyBase.replace(/\/$/, '')}/whisper`, {
+            method: 'POST',
+            body: form
+          });
+          const data = await res.json();
+          if (data?.text) dispatch(data.text);
+          else resetUI();
+        } catch (_) {
+          resetUI();
+        }
+      };
 
-    if (active && mediaRecorder && mediaRecorder.state === 'recording') {
-      hasSpoken = true;
-      finishWhisperRecording(false);
-      return false;
+      active = true;
+      starting = false;
+      setOrbText('LISTENING');
+      window.MAX_VOICE_HUD?.set?.('listening');
+      window.MAX_UI?.setState?.('listening');
+      mediaRecorder.start();
+
+      maxTimer = setTimeout(() => {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          try { mediaRecorder.stop(); } catch (_) {}
+        }
+      }, 6500);
+    } catch (_) {
+      cleanupAudioHardware();
+      resetUI();
     }
-    if (active && recognition) {
+  }
+
+  function start() {
+    // If already listening, stop cleanly (toggle behavior)
+    if (active || starting) {
       stop();
       return false;
     }
 
-    const orbEl = document.getElementById('orb-label');
-    if (orbEl && orbEl.textContent && !/LISTENING|HEARING|UNDERSTANDING/.test(orbEl.textContent)) {
-      prevOrbLabel = orbEl.textContent;
+    // Stop any current TTS so mic doesn't hear MAX speaking
+    window.MAX_VOICE?.stop?.();
+
+    // 1. Instant Native Speech Recognition FIRST
+    if (SpeechRec) {
+      return startNativeRecognition();
     }
 
+    // 2. Whisper Cloud fallback if native SpeechRec is unavailable
     const proxyBase = window.MAX_AI?.getProxyUrl?.() || '';
     const canUseWhisper = Boolean(
       navigator.onLine &&
@@ -398,20 +219,18 @@
       navigator.mediaDevices.getUserMedia &&
       window.MediaRecorder
     );
-
     if (canUseWhisper) {
       startWhisperRecording();
       return true;
     }
-    return startBrowserFallback();
+    return false;
   }
 
   function stop() {
     startToken += 1;
     starting = false;
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-      finishWhisperRecording(true);
-      return;
+      try { mediaRecorder.stop(); } catch (_) {}
     }
     if (recognition) {
       try { recognition.abort(); } catch (_) {}

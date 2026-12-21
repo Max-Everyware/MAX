@@ -5,50 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="referrer" content="no-referrer" />
   <title>MAX — Autonomous Voice & Gesture AI</title>
-  <link rel="stylesheet" href="style.css?v=5.0" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="liquid-glass.css" />
+  <link rel="icon" href="data:," />
 </head>
 <body>
-  <!-- Ambient Deep-Ocean Liquid Silk Backdrop (Refracts through all Glass Panels) -->
-  <div class="liquid-backdrop" aria-hidden="true">
-    <div class="liquid-orb orb-1"></div>
-    <div class="liquid-orb orb-2"></div>
-    <div class="liquid-orb orb-3"></div>
-    <div class="liquid-orb orb-4"></div>
-    <div class="liquid-sheen"></div>
-  </div>
-
-  <!-- Subtle Refractive Edge Shimmer when Listening / Speaking -->
+  <!-- Siri / Gemini Style Full-Screen Blue Edge Glow -->
   <div id="max-edge-glow" aria-hidden="true"></div>
 
   <div class="app-shell">
-    <!-- Floating Left Liquid-Glass Sidebar -->
-    <aside id="sidebar" class="sidebar glass-panel">
+    <!-- Left Sidebar (Gemini Style Chat History) -->
+    <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
-        <div class="sidebar-brand-row">
-          <div class="brand-lockup">
-            <span class="brand-gem" aria-hidden="true"></span>
-            <span class="brand-title">MAX</span>
-          </div>
-          <button id="sidebar-close-btn" class="glass-icon-btn mobile-only" type="button" title="Close sidebar">✕</button>
-        </div>
-
-        <button id="new-chat-btn" class="new-chat-btn glass-pill glass-pill-accent" type="button">
-          <span class="plus-glyph">＋</span>
-          <span>New chat</span>
+        <button id="sidebar-close-btn" class="icon-btn mobile-only" type="button" title="Close sidebar">✕</button>
+        <div class="brand-title">MAX</div>
+        <button id="new-chat-btn" class="new-chat-btn" type="button">
+          <span>＋</span> New chat
         </button>
       </div>
 
       <div class="sidebar-tools">
-        <button id="gesture-toggle-btn" class="side-tool-btn glass-btn" type="button">✋ Hand Gestures: Off</button>
-        <button id="wake-toggle-btn" class="side-tool-btn glass-btn" type="button">🎙️ "MAX" Wake: Off</button>
-        <button id="shield-toggle" class="side-tool-btn glass-btn" type="button">🛡️ Shield: Off</button>
-        <button id="logs-toggle-btn" class="side-tool-btn glass-btn" type="button">📋 System Monitor</button>
+        <button id="gesture-toggle-btn" class="side-tool-btn" type="button">✋ Hand Gestures: Off</button>
+        <button id="wake-toggle-btn" class="side-tool-btn" type="button">🎙️ "MAX" Wake: Off</button>
+        <button id="shield-toggle" class="side-tool-btn" type="button">🛡️ Shield: Off</button>
+        <button id="logs-toggle-btn" class="side-tool-btn" type="button">📋 System Monitor</button>
       </div>
 
       <div class="sidebar-section-label">Recent Chats</div>
       <div id="chat-history-list" class="history-list"></div>
 
-      <div class="sidebar-footer glass-inset-card">
+      <div class="sidebar-footer">
         <div class="avatar-dot">M</div>
         <div class="footer-meta">
           <div class="footer-name">MAX Workspace</div>
@@ -57,12 +43,12 @@
       </div>
     </aside>
 
-    <!-- Floating Main Liquid-Glass Workspace -->
-    <div class="main-area glass-panel">
-      <!-- Floating Specular Top Bar -->
+    <!-- Main Centered Gemini Workspace -->
+    <div class="main-area">
+      <!-- Minimal Top Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="sidebar-toggle-btn" class="glass-icon-btn" type="button" title="Toggle sidebar">☰</button>
+          <button id="sidebar-toggle-btn" class="icon-btn" type="button" title="Toggle sidebar">☰</button>
           <span class="top-brand">MAX</span>
         </div>
 
@@ -75,27 +61,23 @@
       <!-- Centered Chat Stage -->
       <main class="chat-stage">
         <div id="welcome-hero" class="welcome-hero">
-          <div class="hero-glass-emblem" aria-hidden="true">
-            <div class="emblem-ring"></div>
-            <div class="emblem-core">M</div>
-          </div>
           <h1>Hello, I'm <span>MAX</span></h1>
           <p>Speak, upload an image, or turn on Hand Gestures to control me hands-free.</p>
-
           <div class="quick-chips">
-            <button type="button" class="quick-chip glass-pill" data-prompt="Turn on hand gestures">✋ Try Hand Gestures</button>
-            <button type="button" class="quick-chip glass-pill glass-pill-violet" data-prompt="Professional mode">💼 Professional Mode (Sir)</button>
-            <button type="button" class="quick-chip glass-pill" data-prompt="Talk in Telugu">🌐 Telugu Voice</button>
-            <button type="button" class="quick-chip glass-pill glass-pill-mint" data-prompt="Shield mode on">🛡️ AI Shield</button>
+            <button type="button" class="quick-chip" data-prompt="Turn on hand gestures">✋ Try Hand Gestures</button>
+            <button type="button" class="quick-chip" data-prompt="Professional mode">💼 Professional Mode (Sir)</button>
+            <button type="button" class="quick-chip" data-prompt="Talk in Telugu">🌐 Telugu Voice</button>
+            <button type="button" class="quick-chip" data-prompt="Shield mode on">🛡️ AI Shield</button>
           </div>
         </div>
 
         <div id="chat-log" class="chat-log" aria-live="polite"></div>
       </main>
 
-      <!-- Bottom Floating Liquid-Glass Input Capsule -->
+      <!-- Bottom Floating Gemini Input Pill -->
       <footer class="composer-wrap">
         <div class="composer-box">
+          <!-- Uploaded Image Preview Strip -->
           <div id="image-preview-bar" class="image-preview-bar hidden">
             <img id="image-preview-thumb" alt="Selected upload" />
             <span id="image-preview-name">Image attached</span>
@@ -124,8 +106,8 @@
     </div>
   </div>
 
-  <!-- Slide-Over Liquid Glass System Monitor -->
-  <div id="logs-drawer" class="logs-drawer glass-panel hidden">
+  <!-- Slide-over System / Shield Monitor Drawer (Keeps Main UI 100% Clean) -->
+  <div id="logs-drawer" class="logs-drawer hidden">
     <div class="logs-header">
       <span>AI SHIELD & SYSTEM MONITOR</span>
       <span id="risk-score">0/100</span>
@@ -135,8 +117,8 @@
     <div id="audit-log" class="audit-log"></div>
   </div>
 
-  <!-- Floating Glass Hand-Gesture Camera PIP -->
-  <div id="gesture-pip" class="gesture-pip glass-panel hidden">
+  <!-- Compact Floating Hand-Gesture Camera Preview -->
+  <div id="gesture-pip" class="gesture-pip hidden">
     <div class="gesture-pip-head">
       <span id="gesture-badge">✋ Watching hand...</span>
       <button id="gesture-pip-close" type="button">✕</button>
@@ -145,18 +127,22 @@
     <div class="gesture-legend">☝️ Talk · ✋ Stop · ✌️ Mode · 👍 Shield · ✊ New</div>
   </div>
 
-  <!-- Core Scripts (Cache-Busted v4.0) -->
-  <script src="config.js?v=4.0"></script>
-  <script src="commands.js?v=4.0"></script>
-  <script src="fallback.js?v=4.0"></script>
-  <script src="shield.js?v=4.0"></script>
-  <script src="age-policy.js?v=4.0"></script>
-  <script src="offline-docs.js?v=4.0"></script>
-  <script src="voice-out.js?v=4.0"></script>
-  <script src="max-ui.js?v=4.0"></script>
-  <script src="ai.js?v=4.0"></script>
-  <script src="voice-in.js?v=4.0"></script>
-  <script src="gestures.js?v=4.0"></script>
-  <script src="app.js?v=4.0"></script>
+  <!-- Existing Core Scripts (Untouched & Compatible) -->
+   <script src="auth.js"></script>
+  <script src="config.js"></script>
+  <script src="commands.js"></script>
+  <script src="fallback.js"></script>
+  <script src="shield.js"></script>
+  <script src="age-policy.js"></script>
+  <script src="offline-docs.js"></script>
+  <script src="voice-out.js"></script>
+  <script src="max-ui.js"></script>
+  <script src="ai.js"></script>
+  <script src="voice-in.js"></script>
+  <script src="gestures.js"></script>
+  
+  <script src="app.js"></script>
+  <script src="liquid-glass.js"></script>
+  <script src="voice-hud.js"></script>
 </body>
 </html>
