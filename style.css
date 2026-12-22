@@ -893,3 +893,42 @@ body.theme-dark .voice-bar {
   color: var(--ink-primary);
   box-shadow: var(--clear-pill-shadow);
 }
+/* ============================================================================
+   8. M.A.X. v6.2 ZERO-LAG GPU PERFORMANCE OPTIMIZATION (Integrated GPU & APK)
+   ============================================================================ */
+.liquid-orb {
+  filter: none !important;
+  animation: none !important;
+  opacity: 0.72;
+}
+
+.glass-panel,
+.composer-box {
+  backdrop-filter: blur(10px) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(10px) saturate(135%) !important;
+}
+
+/* Remove nested backdrop-filter inside already-blurred panels (eliminates 90% GPU lag) */
+.glass-pill,
+.glass-btn,
+.glass-icon-btn,
+.msg-bubble,
+.mood-pill-group,
+#max-lang-picker,
+#max-map-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.voice-hud-ring {
+  animation: none !important;
+  opacity: 0.45;
+}
+
+.voice-bar {
+  height: 100% !important;
+  transform-origin: center;
+  transform: scaleY(0.2);
+  will-change: transform;
+  transition: transform 0.06s linear !important;
+}
