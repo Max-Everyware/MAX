@@ -1,4 +1,4 @@
-/* M.A.X. v7.2 — AI Shield Security Engine (Includes scrubPrivacy + inspectInput + Debounced Toggle) */
+/* M.A.X. v7.4 — AI Shield Security Engine (Object+String Compatible scrubPrivacy Fix) */
 
 (function () {
   'use strict';
@@ -76,8 +76,8 @@
     return setActive(!active);
   }
 
-  function scrubPrivacy(rawText) {
-    const original = String(rawText || '');
+  function redactString(rawText) {
+    const original = String(rawText ?? '');
     if (!active) return original;
     return original
       .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[REDACTED-PHONE]')
@@ -87,8 +87,28 @@
       .replace(/\b(otp|pin|password|passcode)\s*[:=-]?\s*\d{4,8}\b/gi, '$1: [REDACTED]');
   }
 
+  // Always returns an object with cleanText/sanitizedText/scrubbedText/text AND string coercion
+  function scrubPrivacy(rawText) {
+    const original = String(rawText ?? '');
+    const cleaned = redactString(original);
+    const changed = cleaned !== original;
+
+    return {
+      cleanText: cleaned,
+      sanitizedText: cleaned,
+      scrubbedText: cleaned,
+      text: cleaned,
+      scrubbed: changed,
+      redacted: changed,
+      piiRedacted: changed,
+      flags: changed ? ['Personal data scrubbed locally'] : [],
+      toString() { return cleaned; },
+      valueOf() { return cleaned; }
+    };
+  }
+
   function inspectInput(rawText) {
-    const original = String(rawText || '');
+    const original = String(rawText ?? '');
     let score = 0;
     const flags = [];
 
@@ -100,7 +120,7 @@
       if (/\d{1,3}(?:\.\d{1,3}){3}/.test(u)) { score += 35; flags.push('Direct raw IP link'); }
     }
 
-    const sanitizedText = scrubPrivacy(original);
+    const sanitizedText = redactString(original);
     const piiRedacted = sanitizedText !== original;
     if (piiRedacted) {
       score = Math.max(score, 20);
@@ -115,6 +135,7 @@
       piiRedacted,
       riskScore: lastRiskScore,
       riskLevel: lastRiskLevel,
+      cleanText: sanitizedText,
       sanitizedText,
       flags,
       warning: blocked
@@ -145,7 +166,7 @@
     toggle,
     scrubPrivacy,
     inspectInput,
-    sanitizeInput: (raw) => ({ cleanText: scrubPrivacy(raw) }),
+    sanitizeInput: scrubPrivacy,
     getRiskScore: () => lastRiskScore,
     getRiskLevel: () => lastRiskLevel,
     syncUI

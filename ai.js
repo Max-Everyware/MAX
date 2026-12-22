@@ -1,4 +1,4 @@
-/* M.A.X. v7.3 — Plain-String AI Brain + Language Picker Populator + Auto-Failover */
+/* M.A.X. v7.4 — Guaranteed Plain-String AI Brain + Universal Language Picker Fix + Multi-Path Cloud Failover */
 
 (function () {
   'use strict';
@@ -38,8 +38,18 @@
     return String(raw).replace(/\/+$/, '');
   }
 
+  function findLanguageSelect() {
+    return (
+      document.getElementById('max-lang-picker') ||
+      document.getElementById('lang-select') ||
+      document.getElementById('language-select') ||
+      document.getElementById('lang-picker') ||
+      document.querySelector('header select, .topbar select, .top-bar select, select')
+    );
+  }
+
   function populateLanguagePicker() {
-    const picker = document.getElementById('max-lang-picker');
+    const picker = findLanguageSelect();
     if (!picker) return;
 
     if (!picker.options.length) {
@@ -73,6 +83,13 @@
       'Never invent fake street addresses, phone numbers, or placeholder URLs.',
       'Format every explanatory response cleanly in Markdown: start with `# Main Title`, use `## Subheadings` for sections, use ordered numbered lists (`1.`, `2.`, `3.`) for steps/points, wrap the single most critical takeaway or formula in inline backticks (`` `key point` ``) so it renders as a dark highlight pill, and end with a concise `### Follow-Up` question.'
     ].join(' ');
+  }
+
+  function unwrapText(val) {
+    if (val && typeof val === 'object') {
+      return String(val.cleanText || val.sanitizedText || val.scrubbedText || val.text || val.prompt || val.message || '').trim();
+    }
+    return String(val ?? '').trim();
   }
 
   function extractReplyText(data) {
@@ -113,9 +130,12 @@
       image: imagePayload || undefined
     };
 
+    let lastStatus = 0;
+    let lastError = 'Network error';
+
     for (const url of [proxyBase, `${proxyBase}/chat`]) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 18000);
+      const timer = setTimeout(() => controller.abort(), 16000);
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -124,6 +144,7 @@
           signal: controller.signal
         });
         clearTimeout(timer);
+        lastStatus = res.status;
 
         const rawBody = await res.text();
         let parsed = null;
@@ -138,24 +159,24 @@
               usedModel: parsed?.model || parsed?.provider || 'M.A.X. Cloud'
             };
           }
-        } else if (res.status !== 404 && res.status !== 405) {
-          return { ok: false, status: res.status, error: parsed?.error || `HTTP ${res.status}` };
+        } else {
+          lastError = parsed?.error || `HTTP ${res.status}`;
+          if (res.status !== 404 && res.status !== 405) break;
         }
       } catch (err) {
         clearTimeout(timer);
-        if (url !== proxyBase) {
-          return { ok: false, status: 0, error: err?.message || 'Failed to fetch' };
-        }
+        lastError = err?.name === 'AbortError' ? 'Timed out' : (err?.message || 'Failed to fetch');
       }
     }
 
-    return { ok: false, status: 0, error: 'Proxy unreachable' };
+    return { ok: false, status: lastStatus, error: lastError };
   }
 
   async function callBackupCloudLLM(userText, historySlice) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 18000);
+    // 1. Try JSON POST
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
       const messages = [
         { role: 'system', content: buildSystemInstruction() },
         ...historySlice,
@@ -168,17 +189,30 @@
         signal: controller.signal
       });
       clearTimeout(timer);
-      if (!res.ok) return '';
-      return String(await res.text() || '').trim();
-    } catch (_) {
+      if (res.ok) {
+        const txt = String(await res.text() || '').trim();
+        if (txt) return txt;
+      }
+    } catch (_) {}
+
+    // 2. Fallback simple GET (avoids CORS preflight blocks on strict browsers)
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      const getUrl = `${BACKUP_LLM_URL}${encodeURIComponent(userText)}?model=openai&system=${encodeURIComponent(buildSystemInstruction())}`;
+      const res = await fetch(getUrl, { method: 'GET', signal: controller.signal });
       clearTimeout(timer);
-      return '';
-    }
+      if (res.ok) {
+        const txt = String(await res.text() || '').trim();
+        if (txt) return txt;
+      }
+    } catch (_) {}
+
+    return '';
   }
 
-  // Returns a plain STRING directly so app.js never renders [object Object]
   async function ask(userText, options = {}) {
-    const cleanPrompt = String(userText || '').trim();
+    const cleanPrompt = unwrapText(userText);
     if (!cleanPrompt) return '';
 
     const imageToSend = options.image || pendingImage || null;
@@ -193,6 +227,8 @@
       return workerRes.text;
     }
 
+    window.MAX_UI?.addAuditLog?.(`Primary Proxy (${workerRes.status}): ${workerRes.error} — using Cloud Backup...`, 'warn');
+
     const backupText = await callBackupCloudLLM(cleanPrompt, historySlice);
     if (backupText) {
       conversationHistory.push({ role: 'user', content: cleanPrompt });
@@ -201,7 +237,7 @@
       return backupText;
     }
 
-    return `# Connection Issue\n\n\`Could not reach cloud servers right now.\`\n\n- Check your internet connection or disable Brave Shields for this site, then try again.\n\n### Follow-Up\nWould you like to retry your question now?`;
+    return `# Connection Issue\n\n\`Could not reach cloud servers right now.\`\n\n- Check your internet or disable Brave Shields for this site, then retry.\n\n### Follow-Up\nWould you like to retry now?`;
   }
 
   function setLanguage(nameOrCode, optionalCode) {
@@ -251,13 +287,13 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     populateLanguagePicker();
+    setTimeout(populateLanguagePicker, 400);
 
-    // Extra safety guard so no object can ever render as [object Object]
     if (window.MAX_UI && typeof window.MAX_UI.addMessage === 'function' && !window.MAX_UI._objGuard) {
       const origAdd = window.MAX_UI.addMessage.bind(window.MAX_UI);
       window.MAX_UI.addMessage = function (role, content, ...rest) {
         const safeContent = (content && typeof content === 'object')
-          ? (content.text || content.reply || content.message || '')
+          ? (content.text || content.reply || content.cleanText || content.message || '')
           : content;
         return origAdd(role, safeContent, ...rest);
       };
@@ -270,11 +306,14 @@
     sendMessage: ask,
     generate: ask,
     getProxyUrl,
+    LANGUAGES,
+    SUPPORTED_LANGUAGES: LANGUAGES,
+    getLanguages: () => LANGUAGES.slice(),
+    getSupportedLanguages: () => LANGUAGES.slice(),
+    populateLanguagePicker,
     setLanguage,
     getLanguage: () => currentLang,
     getLangCode: () => currentLang.code,
-    getLanguages: () => LANGUAGES.slice(),
-    populateLanguagePicker,
     setMood,
     getMood: () => currentMood,
     setProTitle,
