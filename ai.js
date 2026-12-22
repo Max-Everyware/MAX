@@ -205,7 +205,7 @@
       .trim();
   }
 
-  function buildSystemInstruction(liveContext = '') {
+  function buildSystemInstruction() {
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
     const lang = getLanguage();
@@ -241,8 +241,7 @@
     return [
       `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, an autonomous voice, vision, and gesture AI assistant with AI Shield Mode, Hand Gestures, and Live World Location lookup.`,
       'GLOBAL KNOWLEDGE RULE: Always provide a direct, accurate, comprehensive answer for valid world-knowledge, academic, scientific, coding, historical, current-affairs, technical, or everyday-life questions. Never say "not in my database" or imply that a valid question is outside your knowledge.',
-      'FACTUAL ACCURACY RULE: Never invent or guess street addresses, phone numbers, or URLs (including placeholders such as "123, ABC Street"). Use only details supported by supplied live source excerpts; if a detail is not verified, say so plainly.',
-      liveContext ? `LIVE SOURCE EXCERPTS (use only when relevant, and identify sources for specific claims):\n${liveContext}` : '',
+      'FACTUAL ACCURACY RULE: Never invent or guess street addresses, phone numbers, or URLs (including placeholders such as "123, ABC Street"). If a detail is not verified, say so plainly.',
       userContext,
       personaRule,
       langRule,
@@ -253,7 +252,7 @@
       .join('\n\n');
   }
 
-  async function callGlobalProxy(userText, imageDataUrl, liveContext) {
+  async function callGlobalProxy(userText, imageDataUrl) {
     const userContent = imageDataUrl
       ? [
           { type: 'text', text: userText },
@@ -262,7 +261,7 @@
       : userText;
 
     const messages = [
-      { role: 'system', content: buildSystemInstruction(liveContext) },
+      { role: 'system', content: buildSystemInstruction() },
       ...history.map((h) => ({ role: h.role, content: h.text })),
       { role: 'user', content: userContent }
     ];
@@ -294,9 +293,9 @@
     }
   }
 
-  async function callDirectGroq(apiKey, userText, liveContext) {
+  async function callDirectGroq(apiKey, userText) {
     const messages = [
-      { role: 'system', content: buildSystemInstruction(liveContext) },
+      { role: 'system', content: buildSystemInstruction() },
       ...history.map((h) => ({ role: h.role, content: h.text })),
       { role: 'user', content: userText }
     ];
@@ -347,38 +346,41 @@
   }
 
   async function fetchFactualContext(userText) {
-    if (!navigator.onLine || !needsLiveFacts(userText)) return '';
-    const query = safeSearchQuery(userText);
-    if (!query) return '';
-    const title = query
-      .replace(/^(?:who|what|when|where|which|tell me about|explain|find|search for)\s+/i, '')
-      .replace(/^(?:is|was|are|were|did|does|do|has|have)\s+/i, '')
-      .replace(/\b(?:is|was|are|were|did|does|do|has|have|the|a|an|in|on|at|of|for|to|born|died|located|population|capital|address|phone|website)\b/gi, ' ')
-      .replace(/[?!.]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .replace(/\s+/g, '_')
-      .trim();
-    if (!title) return '';
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
-    const wikipediaUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
-    const duckDuckGoUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const fetchJson = async (url) => {
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) return null;
-        return await response.json();
-      } catch (_) {
-        return null;
-      }
-    };
-
+    let timeoutId = null;
     try {
-      const [wiki, ddg] = await Promise.all([
+      if (!navigator.onLine || !needsLiveFacts(userText)) return '';
+      const query = safeSearchQuery(userText);
+      if (!query) return '';
+      const title = query
+        .replace(/^(?:who|what|when|where|which|tell me about|explain|find|search for)\s+/i, '')
+        .replace(/^(?:is|was|are|were|did|does|do|has|have)\s+/i, '')
+        .replace(/\b(?:is|was|are|were|did|does|do|has|have|the|a|an|in|on|at|of|for|to|born|died|located|population|capital|address|phone|website)\b/gi, ' ')
+        .replace(/[?!.]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+/g, '_')
+        .trim();
+      if (!title) return '';
+
+      const controller = new AbortController();
+      timeoutId = setTimeout(() => controller.abort(), 1500);
+      const wikipediaUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
+      const duckDuckGoUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+      const fetchJson = async (url) => {
+        try {
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) return null;
+          return await response.json();
+        } catch (_) {
+          return null;
+        }
+      };
+
+      const results = await Promise.allSettled([
         fetchJson(wikipediaUrl),
         fetchJson(duckDuckGoUrl)
       ]);
+      const wiki = results[0].status === 'fulfilled' ? results[0].value : null;
+      const ddg = results[1].status === 'fulfilled' ? results[1].value : null;
       const excerpts = [];
       const wikiText = String(wiki?.extract || '').trim();
       if (wikiText) {
@@ -391,8 +393,10 @@
         excerpts.push(`DuckDuckGo Instant Answer: ${ddgText.slice(0, 1200)}\nSource: ${ddgSource}`);
       }
       return excerpts.join('\n\n');
+    } catch (_) {
+      return '';
     } finally {
-      clearTimeout(timeoutId);
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -436,9 +440,8 @@
     let lastStatus = 0;
 
     try {
-      const liveContext = await fetchFactualContext(cleanText);
       if (isProxyConfigured()) {
-        const res = await callGlobalProxy(cleanText, pendingImg, liveContext);
+        const res = await callGlobalProxy(cleanText, pendingImg);
         if (res.ok) {
           history.push({ role: 'user', text: pendingImg ? `[Image] ${cleanText}` : cleanText });
           history.push({ role: 'assistant', text: res.text });
@@ -456,12 +459,15 @@
           return res.text;
         }
         lastStatus = res.status;
-        window.MAX_UI?.addAuditLog(`Cloud Proxy warning: ${res.error}`, 'warn');
+        window.MAX_UI?.addAuditLog(
+          `Cloud Proxy failed: status=${res.status}; error=${res.error || 'Unknown worker error'}`,
+          'warn'
+        );
       }
 
       const localGroqKeys = getAllLocalKeys().filter((k) => detectProvider(k) === 'groq');
       for (const k of localGroqKeys) {
-        const res = await callDirectGroq(k, cleanText, liveContext);
+        const res = await callDirectGroq(k, cleanText);
         if (res.ok) {
           history.push({ role: 'user', text: cleanText });
           history.push({ role: 'assistant', text: res.text });
@@ -470,6 +476,7 @@
         }
       }
 
+      const liveContext = await fetchFactualContext(cleanText);
       if (factualQuery && liveContext) {
         return `# Live Source Findings\n\n${liveContext}\n\n` +
           `\`These excerpts are source-backed; confirm details directly with the linked sources.\`\n\n` +
