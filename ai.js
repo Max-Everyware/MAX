@@ -1,4 +1,4 @@
-/* M.A.X. v7.2 — Resilient Global Knowledge AI Brain (Cloudflare Worker Primary + Auto-Failover Cloud LLM) */
+/* M.A.X. v7.3 — Plain-String AI Brain + Language Picker Populator + Auto-Failover */
 
 (function () {
   'use strict';
@@ -6,22 +6,22 @@
   const DEFAULT_PROXY = 'https://max-ai-proxy.purnasekhar948.workers.dev';
   const BACKUP_LLM_URL = 'https://text.pollinations.ai/';
 
-  const LANG_NAMES = {
-    'en-IN': 'English',
-    'te-IN': 'Telugu',
-    'tenglish': 'Tenglish',
-    'hi-IN': 'Hindi',
-    'ta-IN': 'Tamil',
-    'kn-IN': 'Kannada',
-    'ml-IN': 'Malayalam',
-    'mr-IN': 'Marathi',
-    'bn-IN': 'Bengali',
-    'es-ES': 'Spanish',
-    'fr-FR': 'French',
-    'de-DE': 'German',
-    'ja-JP': 'Japanese',
-    'ko-KR': 'Korean'
-  };
+  const LANGUAGES = [
+    { code: 'en-IN', name: 'English', label: '🌐 English' },
+    { code: 'te-IN', name: 'Telugu', label: '🌐 తెలుగు (Telugu)' },
+    { code: 'tenglish', name: 'Tenglish', label: '🌐 Tenglish' },
+    { code: 'hi-IN', name: 'Hindi', label: '🌐 हिंदी (Hindi)' },
+    { code: 'ta-IN', name: 'Tamil', label: '🌐 தமிழ் (Tamil)' },
+    { code: 'kn-IN', name: 'Kannada', label: '🌐 ಕನ್ನಡ (Kannada)' },
+    { code: 'ml-IN', name: 'Malayalam', label: '🌐 മലയാളം (Malayalam)' },
+    { code: 'mr-IN', name: 'Marathi', label: '🌐 मराठी (Marathi)' },
+    { code: 'bn-IN', name: 'Bengali', label: '🌐 বাংলা (Bengali)' },
+    { code: 'es-ES', name: 'Spanish', label: '🌐 Español' },
+    { code: 'fr-FR', name: 'French', label: '🌐 Français' },
+    { code: 'de-DE', name: 'German', label: '🌐 Deutsch' },
+    { code: 'ja-JP', name: 'Japanese', label: '🌐 日本語' },
+    { code: 'ko-KR', name: 'Korean', label: '🌐 한국어' }
+  ];
 
   let currentLang = {
     code: localStorage.getItem('MAX_LANG_CODE') || 'en-IN',
@@ -38,8 +38,29 @@
     return String(raw).replace(/\/+$/, '');
   }
 
+  function populateLanguagePicker() {
+    const picker = document.getElementById('max-lang-picker');
+    if (!picker) return;
+
+    if (!picker.options.length) {
+      picker.innerHTML = LANGUAGES.map(
+        (l) => `<option value="${l.code}">${l.label}</option>`
+      ).join('');
+    }
+    picker.value = currentLang.code;
+
+    if (!picker.dataset.maxBound) {
+      picker.dataset.maxBound = '1';
+      picker.addEventListener('change', (e) => {
+        setLanguage(e.target.value);
+      });
+    }
+  }
+
   function buildSystemInstruction() {
-    const addressAs = currentMood === 'professional' ? `Address the user respectfully as "${proTitle}".` : 'Use a warm, helpful, peer-like tone.';
+    const addressAs = currentMood === 'professional'
+      ? `Address the user respectfully as "${proTitle}".`
+      : 'Use a warm, clear, helpful tone.';
     const langRule = currentLang.code === 'tenglish'
       ? 'Reply in natural Tenglish (Telugu words written in English/Roman letters).'
       : `Reply strictly in ${currentLang.name} (${currentLang.code}).`;
@@ -48,9 +69,9 @@
       'You are M.A.X. (Mobile Autonomous eXperience), an expert global AI assistant.',
       addressAs,
       langRule,
-      'Always answer any question across world knowledge, science, technology, coding, education, current affairs, history, and everyday life directly and accurately. Never refuse with "not in my database".',
+      'Answer any question across world knowledge, science, technology, coding, education, current affairs, history, and everyday life directly and accurately. Never say "not in my database".',
       'Never invent fake street addresses, phone numbers, or placeholder URLs.',
-      'Format every explanatory answer cleanly in Markdown: start with a clear `# Main Title`, use `## Subheadings` for sections, use ordered numbered lists (`1.`, `2.`, `3.`) for steps/points, wrap the single most critical takeaway or rule in inline backticks (`` `key point` ``) so it renders as a dark highlight pill, and end with a concise `### Follow-Up` question.'
+      'Format every explanatory response cleanly in Markdown: start with `# Main Title`, use `## Subheadings` for sections, use ordered numbered lists (`1.`, `2.`, `3.`) for steps/points, wrap the single most critical takeaway or formula in inline backticks (`` `key point` ``) so it renders as a dark highlight pill, and end with a concise `### Follow-Up` question.'
     ].join(' ');
   }
 
@@ -92,11 +113,7 @@
       image: imagePayload || undefined
     };
 
-    const endpoints = [proxyBase, `${proxyBase}/chat`];
-    let lastStatus = 0;
-    let lastErr = 'Network error';
-
-    for (const url of endpoints) {
+    for (const url of [proxyBase, `${proxyBase}/chat`]) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 18000);
       try {
@@ -107,7 +124,6 @@
           signal: controller.signal
         });
         clearTimeout(timer);
-        lastStatus = res.status;
 
         const rawBody = await res.text();
         let parsed = null;
@@ -122,17 +138,18 @@
               usedModel: parsed?.model || parsed?.provider || 'M.A.X. Cloud'
             };
           }
-        } else {
-          lastErr = parsed?.error || `HTTP ${res.status}`;
-          if (res.status !== 404 && res.status !== 405) break;
+        } else if (res.status !== 404 && res.status !== 405) {
+          return { ok: false, status: res.status, error: parsed?.error || `HTTP ${res.status}` };
         }
       } catch (err) {
         clearTimeout(timer);
-        lastErr = err?.name === 'AbortError' ? 'Request timed out' : (err?.message || 'Failed to fetch');
+        if (url !== proxyBase) {
+          return { ok: false, status: 0, error: err?.message || 'Failed to fetch' };
+        }
       }
     }
 
-    return { ok: false, status: lastStatus, error: lastErr };
+    return { ok: false, status: 0, error: 'Proxy unreachable' };
   }
 
   async function callBackupCloudLLM(userText, historySlice) {
@@ -152,81 +169,51 @@
       });
       clearTimeout(timer);
       if (!res.ok) return '';
-      const txt = await res.text();
-      return String(txt || '').trim();
+      return String(await res.text() || '').trim();
     } catch (_) {
       clearTimeout(timer);
       return '';
     }
   }
 
+  // Returns a plain STRING directly so app.js never renders [object Object]
   async function ask(userText, options = {}) {
     const cleanPrompt = String(userText || '').trim();
-    if (!cleanPrompt) {
-      return { text: '', reply: '', usedModel: 'none', mood: currentMood, lang: currentLang };
-    }
+    if (!cleanPrompt) return '';
 
     const imageToSend = options.image || pendingImage || null;
     pendingImage = null;
-
     const historySlice = conversationHistory.slice(-8);
 
-    // 1. Primary: M.A.X. Cloudflare Worker
     const workerRes = await callCloudflareWorker(cleanPrompt, historySlice, imageToSend);
     if (workerRes.ok && workerRes.text) {
       conversationHistory.push({ role: 'user', content: cleanPrompt });
       conversationHistory.push({ role: 'assistant', content: workerRes.text });
       window.MAX_UI?.addAuditLog?.(`AI OK: ${workerRes.usedModel} [${currentMood.toUpperCase()} | ${currentLang.name}]`, 'safe');
-      return {
-        text: workerRes.text,
-        reply: workerRes.text,
-        usedModel: workerRes.usedModel,
-        mood: currentMood,
-        lang: currentLang
-      };
+      return workerRes.text;
     }
 
-    window.MAX_UI?.addAuditLog?.(`Primary Proxy (${workerRes.status}): ${workerRes.error} — switching to Backup Cloud Brain...`, 'warn');
-
-    // 2. Automatic Backup Cloud LLM (Works even if Brave Shields / ISP blocks workers.dev)
     const backupText = await callBackupCloudLLM(cleanPrompt, historySlice);
     if (backupText) {
       conversationHistory.push({ role: 'user', content: cleanPrompt });
       conversationHistory.push({ role: 'assistant', content: backupText });
-      window.MAX_UI?.addAuditLog?.(`AI OK: Backup Cloud LLM [${currentLang.name}]`, 'safe');
-      return {
-        text: backupText,
-        reply: backupText,
-        usedModel: 'M.A.X. Cloud Backup',
-        mood: currentMood,
-        lang: currentLang
-      };
+      window.MAX_UI?.addAuditLog?.(`AI OK: Cloud Backup [${currentLang.name}]`, 'safe');
+      return backupText;
     }
 
-    const offlineMsg = `# Connection Issue\n\n\`Could not reach cloud servers right now.\`\n\n- Check your internet connection or disable Brave Shields for this site, then try again.\n\n### Follow-Up\nWould you like to retry your question now?`;
-    return {
-      text: offlineMsg,
-      reply: offlineMsg,
-      usedModel: 'offline',
-      mood: currentMood,
-      lang: currentLang
-    };
+    return `# Connection Issue\n\n\`Could not reach cloud servers right now.\`\n\n- Check your internet connection or disable Brave Shields for this site, then try again.\n\n### Follow-Up\nWould you like to retry your question now?`;
   }
 
   function setLanguage(nameOrCode, optionalCode) {
     let code = optionalCode || nameOrCode || 'en-IN';
     let name = nameOrCode || 'English';
 
-    if (!optionalCode) {
-      const lower = String(nameOrCode || '').toLowerCase();
-      const matchedEntry = Object.entries(LANG_NAMES).find(
-        ([c, n]) => c.toLowerCase() === lower || n.toLowerCase() === lower
-      );
-      if (matchedEntry) {
-        [code, name] = matchedEntry;
-      }
-    } else if (LANG_NAMES[code]) {
-      name = LANG_NAMES[code];
+    const matched = LANGUAGES.find(
+      (l) => l.code.toLowerCase() === String(code).toLowerCase() || l.name.toLowerCase() === String(nameOrCode).toLowerCase()
+    );
+    if (matched) {
+      code = matched.code;
+      name = matched.name;
     }
 
     currentLang = { code, name };
@@ -235,9 +222,7 @@
       localStorage.setItem('MAX_LANG_NAME', name);
     } catch (_) {}
 
-    const picker = document.getElementById('max-lang-picker');
-    if (picker && picker.value !== code) picker.value = code;
-
+    populateLanguagePicker();
     window.MAX_VOICE_IN?.setLang?.(code);
     window.MAX_UI?.addAuditLog?.(`Language synced to ${name} (${code}).`, 'safe');
     return currentLang;
@@ -264,6 +249,22 @@
     return proTitle;
   }
 
+  document.addEventListener('DOMContentLoaded', () => {
+    populateLanguagePicker();
+
+    // Extra safety guard so no object can ever render as [object Object]
+    if (window.MAX_UI && typeof window.MAX_UI.addMessage === 'function' && !window.MAX_UI._objGuard) {
+      const origAdd = window.MAX_UI.addMessage.bind(window.MAX_UI);
+      window.MAX_UI.addMessage = function (role, content, ...rest) {
+        const safeContent = (content && typeof content === 'object')
+          ? (content.text || content.reply || content.message || '')
+          : content;
+        return origAdd(role, safeContent, ...rest);
+      };
+      window.MAX_UI._objGuard = true;
+    }
+  });
+
   window.MAX_AI = {
     ask,
     sendMessage: ask,
@@ -272,6 +273,8 @@
     setLanguage,
     getLanguage: () => currentLang,
     getLangCode: () => currentLang.code,
+    getLanguages: () => LANGUAGES.slice(),
+    populateLanguagePicker,
     setMood,
     getMood: () => currentMood,
     setProTitle,
