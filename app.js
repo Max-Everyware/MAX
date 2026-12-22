@@ -1017,21 +1017,7 @@
         window.MAX_VOICE?.speak?.(msg);
         return true;
       }
-    }
-
-    // 2. Universal Cross-Language Switch (English, Telugu, Hindi, Tamil, Kannada script commands ALL supported)
-    const hasLangIntent = /(\b(change|switch|set|convert|talk|speak|reply|use|marpu|marchu|badlo|matladu|bolo|language|lang|lag|bhasha)\b|చేంజ్|స్విచ్|లాంగ్వేజ్|భాష|మార్చు|మాట్లాడు|చెప్పు|चेंज|स्विच|लैंग्वेज|भाषा|बदल|बदलो|बोलो|बात\s*करो|சேஞ்ச்|லாங்குவேஜ்|மொழி|மாற்று|ಭಾಷೆ|ಬದಲಾಯಿಸಿ)/i.test(clean);
-    if (hasLangIntent && clean.length <= 85) {
-      for (const item of LANG_MAP_V6) {
-        if (item.re.test(clean)) {
-          window.MAX_UI?.addMessage?.('user', clean);
-          window.MAX_AI?.setLanguage?.(item.name, item.code);
-          window.MAX_UI?.addMessage?.('max', item.reply);
-          window.MAX_VOICE?.speak?.(item.reply, item.code);
-          return true;
-        }
-      }
-    }
+    
 
     // 3. Voice/Chat Wake-Up Mode Toggle
     if (/(\b(wake\s*up|wake\s*mode|hey\s*max\s*mode)\b|వేక్\s*మోడ్|వేక్\s*అప్|वेक\s*मोड)/i.test(clean)) {
