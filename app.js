@@ -1,4 +1,4 @@
-/* M.A.X. v2.6 — Offline-First Router + Dual Modes + Cloudflare KV Auto-Database Sync (Survives "X" Close) */
+/* M.A.X. v3.0 — Offline-First Router + Dual Modes + Cloudflare KV Auto-Database Sync (APK-Ready) */
 
 (function () {
   'use strict';
@@ -230,14 +230,8 @@
       syncMoodButtonsUI();
 
       if (Array.isArray(snap.messages) && snap.messages.length) {
-        const stream = document.querySelector('#chat-log, #command-stream, .chat-messages, .messages');
-        if (stream) stream.innerHTML = '';
         savedMessages = snap.messages.slice(-45);
-        savedMessages.forEach((m) => {
-          if (m && m.text) {
-            window.MAX_UI?.addMessage?.(m.sender || 'max', m.text);
-          }
-        });
+        window.MAX_UI?.hydrateMessages?.(savedMessages);
       }
       window.MAX_UI?.addAuditLog(`Progress restored from ${sourceLabel} (${savedMessages.length} msgs).`, 'safe');
     } finally {
@@ -463,17 +457,31 @@
       if (!('speechSynthesis' in window)) { finishSpeaking(); return; }
       const isPro = activeMood === 'professional';
       window.MAX_UI?.addAuditLog(`Voice: Native (${voice ? voice.name : langCode})${isPro ? ' [Crystal Clear]' : ''}`, 'safe');
+
       const next = (idx) => {
         if (runId !== speakRunId) return;
         if (idx >= chunks.length) { finishSpeaking(); return; }
+        let settled = false;
+        const advance = () => {
+          if (settled || runId !== speakRunId) return;
+          settled = true;
+          clearTimeout(watchdog);
+          next(idx + 1);
+        };
         const utter = new SpeechSynthesisUtterance(chunks[idx]);
         utter.lang = voice ? voice.lang : langCode;
         if (voice) utter.voice = voice;
         utter.rate = isPro ? 0.92 : 1.0;
         utter.pitch = 1.0;
-        utter.onend = () => next(idx + 1);
-        utter.onerror = () => next(idx + 1);
-        try { window.speechSynthesis.speak(utter); } catch (_) { finishSpeaking(); }
+        utter.onend = advance;
+        utter.onerror = advance;
+        const watchdog = setTimeout(advance, Math.max(5000, chunks[idx].length * 140));
+        try {
+          window.speechSynthesis.speak(utter);
+        } catch (_) {
+          clearTimeout(watchdog);
+          finishSpeaking();
+        }
       };
       next(0);
     }
@@ -541,7 +549,10 @@
       const clean = String(text || '').trim();
       if (!clean) return;
 
+      // Pause mic before speaking so MAX never listens to its own speaker
+      window.MAX_VOICE_IN?.stop?.();
       stopAll();
+
       const runId = speakRunId;
       const saved = window.MAX_AI?.getLanguage?.() || { name: 'English', code: 'en-IN' };
       const langCode = forcedLangCode || saved.code || 'en-IN';
@@ -621,7 +632,7 @@
         const updated = window.MAX_AI?.setProTitle(entered) || 'Sir';
         syncMoodButtonsUI();
         scheduleProgressSave();
-        say(`Understood. From now on, I will address you as ${updated}, ${updated}.`, 'max', 'en-IN');
+        say(`Understood. From now on, I will address you as ${updated}.`, 'max', 'en-IN');
       });
 
       container.appendChild(personalBtn);
@@ -785,23 +796,26 @@
   }
 
   function safeCalculate(raw) {
-    const normalized = String(raw || '')
+    const expr = String(raw || '')
+      .trim()
       .toLowerCase()
-      .replace(/^(calculate|what is|solve|math)\s+/i, '')
+      .replace(/^(?:please\s+)?(?:calculate|what\s+is|solve|compute|math)\s+/i, '')
+      .replace(/\?+$/, '')
       .replace(/\bmultiplied by\b|\btimes\b|\binto\b/g, '*')
       .replace(/\bdivided by\b/g, '/')
       .replace(/\bplus\b/g, '+')
       .replace(/\bminus\b/g, '-')
       .replace(/(\d)\s*x\s*(\d)/g, '$1 * $2')
-      .replace(/[^0-9+\-*/().%\s]/g, '')
       .trim();
 
-    if (!normalized || !/\d/.test(normalized) || !/[+\-*/%]/.test(normalized)) return null;
-    if (!/^[0-9+\-*/().%\s]+$/.test(normalized)) return null;
+    if (!/^[0-9+\-*/().%\s]+$/.test(expr)) return null;
+    if (!/\d\s*[+\-*/%]\s*\d/.test(expr)) return null;
+    if (/^\d{4}\s*-\s*\d{4}$/.test(expr)) return null;
+
     try {
-      const result = Function(`"use strict"; return (${normalized});`)();
+      const result = Function(`"use strict"; return (${expr});`)();
       if (typeof result === 'number' && Number.isFinite(result)) {
-        return `${normalized} equals ${Math.round(result * 10000) / 10000}.`;
+        return `${expr} equals ${Math.round(result * 10000) / 10000}.`;
       }
     } catch (_) {}
     return null;
@@ -844,27 +858,37 @@
       return { blocked: false };
     };
     const bridge = window.MaxDeviceBridge;
+    const capDevice = window.Capacitor?.Plugins?.DeviceControl;
+    const hasAction = /\b(turn|switch|toggle|set|open|check|show|get|what(?:'s| is)\s+my|increase|decrease|raise|lower|mute)\b/i.test(lower);
 
-    if (lower.includes('flashlight') || lower.includes('torch') || /ఫ్లాష్.?లైట్|టార్చ్/.test(lower)) {
+    if (/\b(?:flashlight|torch)\b|ఫ్లాష్.?లైట్|టార్చ్/i.test(lower) && (hasAction || /\b(on|off)\b|ఆన్|ఆఫ్/i.test(lower))) {
       const on = !/\boff\b|ఆఫ్|ఆపేయ్/.test(lower);
+      if (capDevice?.setFlashlight) { capDevice.setFlashlight({ on }).catch(() => {}); return `Flashlight turned ${on ? 'ON' : 'OFF'}!`; }
       if (bridge?.setTorch) { bridge.setTorch(on); return `Flashlight turned ${on ? 'ON' : 'OFF'} offline.`; }
       return `Offline router matched: Flashlight ${on ? 'ON' : 'OFF'}. (Connect Android APK bridge for hardware torch.)`;
     }
     if (lower.includes('volume up') || lower.includes('increase volume')) {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'up' }).catch(() => {}); return 'Volume increased.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('up'); return 'Volume increased.'; }
       return 'Offline router matched: Volume UP (requires Android APK bridge).';
     }
     if (lower.includes('volume down') || lower.includes('decrease volume')) {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'down' }).catch(() => {}); return 'Volume decreased.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('down'); return 'Volume decreased.'; }
       return 'Offline router matched: Volume DOWN (requires Android APK bridge).';
     }
     if (lower.includes('mute volume') || lower === 'mute') {
+      if (capDevice?.setVolume) { capDevice.setVolume({ action: 'mute' }).catch(() => {}); return 'Device muted.'; }
       if (bridge?.adjustVolume) { bridge.adjustVolume('mute'); return 'Device muted.'; }
       return 'Offline router matched: Mute (requires Android APK bridge).';
     }
-    if (lower.includes('brightness')) {
+    if (/\bbrightness\b/i.test(lower) && (hasAction || /\d{1,3}\s*%?|\b(low|high|max|min|up|down)\b/i.test(lower))) {
       const numMatch = lower.match(/\d{1,3}/);
       const val = numMatch ? Math.min(100, Number(numMatch[0])) : lower.includes('low') ? 20 : 90;
+      if (capDevice?.setBrightness) {
+        capDevice.setBrightness({ level: val }).catch(() => {});
+        return `Brightness set to ${val} percent.`;
+      }
       if (bridge?.setBrightness) { bridge.setBrightness(val); return `Brightness set to ${val} percent.`; }
       return `Offline router matched: Brightness ${val}% (requires Android APK bridge).`;
     }
@@ -872,7 +896,7 @@
       if (bridge?.openCamera) { bridge.openCamera(); return 'Opening camera offline.'; }
       return 'Offline router matched: Open Camera (available inside Android APK).';
     }
-    if (lower.includes('battery') || /బ్యాటరీ/.test(lower)) {
+    if (/\bbattery\b|బ్యాటరీ/i.test(lower) && (hasAction || /^(?:battery|my battery|battery level|battery percentage)$/i.test(lower))) {
       if (bridge?.getBattery) return `Battery level is ${bridge.getBattery()} percent.`;
       if (typeof navigator.getBattery === 'function') {
         navigator.getBattery().then((b) => {
@@ -882,15 +906,23 @@
       }
       return 'Battery info unavailable in this browser.';
     }
-    if (lower.includes('wifi') || lower.includes('wi-fi') || lower.includes('bluetooth')) {
+    if (/\b(?:wifi|wi-fi|bluetooth)\b/i.test(lower) && /\b(open|turn|switch|toggle|settings|panel|on|off)\b/i.test(lower)) {
+      if (capDevice?.autoToggle) {
+        const target = lower.includes('bluetooth') ? 'bluetooth' : 'wifi';
+        const turnOn = !/\boff\b|ఆఫ్|ఆపేయ్/.test(lower);
+        capDevice.autoToggle({ target, on: turnOn }).catch(() => {});
+        return `${target === 'bluetooth' ? 'Bluetooth' : 'Wi-Fi'} ${turnOn ? 'ON' : 'OFF'} chesthunna bro!`;
+      }
       if (bridge?.openConnectivityPanel) { bridge.openConnectivityPanel(); return 'Opening connectivity panel.'; }
       return 'Offline router matched: Connectivity panel (available inside Android APK).';
     }
     if (lower.includes('go home') || lower.includes('home screen')) {
+      if (capDevice?.performGlobalAction) { capDevice.performGlobalAction({ action: 'home' }).catch(() => {}); return 'Returning home.'; }
       if (bridge?.performGlobalAction) { bridge.performGlobalAction('home'); return 'Returning home.'; }
       return 'Offline router matched: Home action (requires Android Accessibility bridge).';
     }
     if (lower.includes('go back')) {
+      if (capDevice?.performGlobalAction) { capDevice.performGlobalAction({ action: 'back' }).catch(() => {}); return 'Going back.'; }
       if (bridge?.performGlobalAction) { bridge.performGlobalAction('back'); return 'Going back.'; }
       return 'Offline router matched: Back action (requires Android Accessibility bridge).';
     }
@@ -1101,7 +1133,11 @@ if (handlePriorityCommandsV6(cleanText)) return;
     const preScrub = window.MAX_SHIELD?.scrubPrivacy(cleanText) || { cleanText, scrubbedCount: 0 };
     pushChat('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
 
-    if (lower.includes('lockdown') || lower.includes('panic mode') || lower === 'panic' || /లాక్.?డౌన్|लॉकडाउन/.test(cleanText)) {
+    // Emergency Lockdown / Panic Mode (strict command match so normal questions never wipe chats)
+    if (
+      /^(?:trigger\s+|activate\s+|enable\s+|start\s+)?(?:panic(?:\s+mode)?|emergency\s+lockdown|max\s+lockdown|lockdown(?:\s+now)?)$/i.test(lower) ||
+      /లాక్.?డౌన్|लॉकडाउन/.test(cleanText)
+    ) {
       savedMessages = [];
       window.MAX_AI?.clearHistory?.();
       saveProgressToCloud(false);
@@ -1109,11 +1145,25 @@ if (handlePriorityCommandsV6(cleanText)) return;
       return;
     }
 
+    // Hand Gestures voice/text toggle
+    if (/\b(?:hand\s+)?gestures?\b/i.test(lower)) {
+      if (/\b(?:off|stop|disable|close)\b/i.test(lower)) {
+        window.MAX_GESTURES?.toggle?.(false);
+        say('Hand gestures turned off.');
+        return;
+      }
+      if (/\b(?:on|start|enable|open|turn\s+on)\b/i.test(lower)) {
+        window.MAX_GESTURES?.toggle?.(true);
+        say('Hand gestures activated.');
+        return;
+      }
+    }
+
     if (/^(?:reset\s+(?:sir|title|name)|default\s+title)$/i.test(lower)) {
       const resetName = window.MAX_AI?.resetProTitle() || 'Sir';
       syncMoodButtonsUI();
       scheduleProgressSave();
-      say(`Title reset to default. I will address you as ${resetName}, ${resetName}.`);
+      say(`Title reset to default. I will address you as ${resetName}.`);
       return;
     }
 
@@ -1126,7 +1176,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
       scheduleProgressSave();
       say(
         activeMood === 'professional'
-          ? `Certainly. From now on, I will address you as ${newTitle}, ${newTitle}.`
+          ? `Certainly. From now on, I will address you as ${newTitle}.`
           : `Saved "${newTitle}" for Professional Mode! Switch to Professional Mode whenever you want me to call you ${newTitle}.`
       );
       return;
@@ -1265,7 +1315,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
       askCurrentQuizQuestion();
       return;
     }
-    if (lower.includes('flashcard')) {
+    if (lower.includes('flashcard') && !/\b(?:what|how|why|explain)\b/.test(lower)) {
       const cards = getFlashcards();
       const card = cards[flashcardIdx % cards.length];
       flashcardIdx += 1;
@@ -1362,7 +1412,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
     restoreProgressOnBoot();
 
     window.MAX_UI?.addAuditLog(
-      `M.A.X. v2.6 Mobile-HD Voice + Cloud DB Sync ready (${activeMood.toUpperCase()}).`,
+      `M.A.X. v3.0 Mobile-HD Voice + Cloud DB Sync ready (${activeMood.toUpperCase()}).`,
       'safe'
     );
   });
