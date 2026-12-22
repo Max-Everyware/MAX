@@ -241,6 +241,7 @@
 
     return [
       `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, an autonomous voice, vision, and gesture AI assistant with AI Shield Mode, Hand Gestures, and Live World Location lookup.`,
+      'GLOBAL KNOWLEDGE RULE: Always provide a direct, accurate, comprehensive answer for valid world-knowledge, academic, scientific, coding, historical, current-affairs, technical, or everyday-life questions. Never say "not in my database" or imply that a valid question is outside your knowledge.',
       userContext,
       personaRule,
       langRule,
@@ -318,6 +319,24 @@
     return { ok: false, status: 429, error: 'Local key exhausted' };
   }
 
+  async function fetchLightweightWebAnswer(query) {
+    if (!navigator.onLine) return '';
+    try {
+      const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+      const res = await fetch(url);
+      if (!res.ok) return '';
+      const data = await res.json();
+      const abstract = String(data?.AbstractText || '').trim();
+      const heading = String(data?.Heading || '').trim();
+      if (abstract) {
+        return `# ${heading || 'Answer'}\n\n${abstract}\n\n` +
+          `\`This answer was enriched from DuckDuckGo Instant Answer data.\`\n\n` +
+          `### Follow-Up\nWould you like me to explain this topic in more depth?`;
+      }
+    } catch (_) {}
+    return '';
+  }
+
   async function ask(userText) {
     const cleanText = String(userText || '').trim();
     if (!cleanText) return '';
@@ -391,7 +410,11 @@
       }
 
       if (lastStatus === 429) return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
-      return window.MAX_FALLBACK?.getReply(cleanText, 'network_error');
+      const webAnswer = await fetchLightweightWebAnswer(cleanText);
+      if (webAnswer) return webAnswer;
+      return `# M.A.X. Answer\n\nI could not reach the live model for this question. ` +
+        `\`Please retry when the cloud connection is available.\`\n\n` +
+        `### Follow-Up\nShould I try answering in a more general form now?`;
     } finally {
       inFlight = false;
       if (orbLabel && /THINKING|ANALYZING/.test(orbLabel.textContent)) {

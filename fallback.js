@@ -37,10 +37,14 @@
       }
 
       if (reason === 'offline') {
-        return 'You are currently offline. I can still check the time, battery, run URL/password scans, or create offline documents.';
+        return '# Offline Assistance\n\n`Live global knowledge is unavailable while offline.` ' +
+          'I can still answer basic questions, check time or device status, run security checks, or create offline documents.\n\n' +
+          '### Follow-Up\nWhich offline task would you like me to help with?';
       }
       if (reason === 'no_key') {
-        return 'Gemini API key is not set yet. Type "set key YOUR_API_KEY" in the command bar to turn on live AI answers.';
+        return '# Live AI Setup\n\n`The cloud assistant is not currently configured on this device.` ' +
+          'The built-in cloud proxy remains available when present; otherwise, add a valid API key with "set key YOUR_API_KEY".\n\n' +
+          '### Follow-Up\nWould you like help checking your AI connection?';
       }
       if (reason === 'rate_limit') {
         return 'The Gemini API rate limit was reached. Wait a few seconds and try again.';

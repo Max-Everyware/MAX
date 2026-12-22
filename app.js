@@ -1356,13 +1356,14 @@ if (handlePriorityCommandsV6(cleanText)) return;
       pushChat('alert', enforceProTitle(`AI Shield redacted ${preScrub.scrubbedCount} sensitive phone/ID value(s) before calling AI.`));
     }
 
+    window.MAX_UI?.addThinkingIndicator?.();
     const aiReply = await window.MAX_AI?.ask(preScrub.cleanText);
+    window.MAX_UI?.removeThinkingIndicator?.();
     say(aiReply || window.MAX_FALLBACK?.getReply(preScrub.cleanText, 'network_error'));
     void source;
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    installGlobalTTS();
     setupDualMoodUI();
     injectLanguagePicker();
 
@@ -1377,18 +1378,11 @@ if (handlePriorityCommandsV6(cleanText)) return;
     const sendBtn = document.getElementById('send-btn');
     const inputEl = document.getElementById('manual-input');
 
-    micBtn?.addEventListener('click', () => window.MAX_VOICE_IN?.toggle());
-
     const orbTarget = document.querySelector('#orb-canvas, .orb-core, .orb-stage');
     if (orbTarget && orbTarget !== micBtn) {
       orbTarget.style.cursor = 'pointer';
       orbTarget.addEventListener('click', () => window.MAX_VOICE_IN?.toggle());
     }
-
-    stopBtn?.addEventListener('click', () => {
-      window.MAX_VOICE_IN?.stop?.();
-      window.MAX_VOICE?.stop?.();
-    });
 
     shieldBtn?.addEventListener('click', () => {
       window.MAX_SHIELD?.setActive(!window.MAX_SHIELD.isActive);

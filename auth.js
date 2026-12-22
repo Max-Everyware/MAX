@@ -205,27 +205,10 @@
   }
 
   function clearTransientChatCache() {
-    try {
-      const keysToClear = [];
-      for (let i = 0; i < window.localStorage.length; i++) {
-        const k = window.localStorage.key(i);
-        if (!k) continue;
-        if (k === SESSION_KEY || k === ACCOUNTS_KEY || k === LOCK_KEY || k === DEVICE_ID_KEY) continue;
-        if (k.startsWith('max_user_brain_v1_')) continue;
-        const lower = k.toLowerCase();
-        if (
-          lower.includes('snapshot') ||
-          lower.includes('chat') ||
-          lower.includes('history') ||
-          lower.includes('message') ||
-          lower.includes('max_msg') ||
-          lower.includes('sync')
-        ) {
-          keysToClear.push(k);
-        }
-      }
-      keysToClear.forEach((k) => safeRemove(k));
-    } catch (_) {}
+    window.MAX_AI?.clearHistory?.();
+    window.MAX_VOICE_IN?.stop?.();
+    window.MAX_VOICE?.stop?.();
+    window.MAX_UI?.reloadVaultForCurrentUser?.();
   }
 
   function applySessionToSystem(session) {
@@ -233,7 +216,8 @@
     const prof = PROFILES.find((p) => p.id === session.profileType) || PROFILES[1];
     const activeLang = session.lang || prof.lang || 'en-IN';
 
-    safeSet(SYNC_USER_KEY, session.vaultKey);
+    const uid = session.uid || `user_${String(session.userId || 'guest').slice(0, 16)}`;
+    safeSet(SYNC_USER_KEY, uid);
     safeSet(LANG_STORAGE_KEY, activeLang);
     window.MAX_VOICE_IN?.setLang?.(activeLang);
 
@@ -256,9 +240,19 @@
   }
 
   function logout() {
+    try {
+      const sess = getSession();
+      if (sess?.uid) {
+        const snapshot = window.MAX_UI?.buildProgressSnapshot?.();
+        if (snapshot) safeSet(`MAX_VAULT::${sess.uid}::SETTINGS`, JSON.stringify(snapshot));
+      }
+    } catch (_) {}
     safeRemove(SESSION_KEY);
-    clearTransientChatCache();
-    window.location.reload();
+    window.MAX_AI?.clearHistory?.();
+    window.MAX_VOICE_IN?.stop?.();
+    window.MAX_VOICE?.stop?.();
+    window.MAX_UI?.reloadVaultForCurrentUser?.();
+    open('signup');
   }
 
   function injectBaseStyles() {
@@ -467,6 +461,98 @@
         font-size: 12px !important;
         font-weight: 700 !important;
         cursor: pointer !important;
+      }
+    `;
+    style.textContent += `
+      #max-auth-overlay {
+        background: rgba(235, 224, 216, 0.45) !important;
+        backdrop-filter: blur(12px) !important;
+        -webkit-backdrop-filter: blur(12px) !important;
+        align-items: center !important;
+      }
+      #max-auth-overlay .auth-card {
+        border-radius: 30px !important;
+        border: 1.5px solid rgba(255,255,255,0.75) !important;
+        background: rgba(255, 252, 248, 0.72) !important;
+        box-shadow: 0 28px 64px rgba(84,62,56,0.28), inset 0 2px 2px rgba(255,255,255,0.92) !important;
+        color: #1f1a18 !important;
+      }
+      body.theme-dark #max-auth-overlay .auth-card {
+        background: rgba(7, 12, 24, 0.78) !important;
+        color: #f4f8ff !important;
+        border-color: rgba(255,255,255,0.22) !important;
+      }
+      #max-auth-overlay .auth-title { color: #1f1a18 !important; }
+      body.theme-dark #max-auth-overlay .auth-title { color: #f4f8ff !important; }
+      #max-auth-overlay .auth-sub,
+      #max-auth-overlay .auth-label { color: rgba(74,58,53,0.72) !important; }
+      body.theme-dark #max-auth-overlay .auth-sub,
+      body.theme-dark #max-auth-overlay .auth-label { color: rgba(214,229,250,0.72) !important; }
+      #max-auth-overlay .auth-active-banner,
+      #max-auth-overlay .auth-mode-switch,
+      #max-auth-overlay .auth-provider-tabs {
+        background: rgba(255,255,255,0.42) !important;
+        border: 1px solid rgba(255,255,255,0.68) !important;
+      }
+      #max-auth-overlay .auth-tab {
+        color: rgba(45,36,33,0.72) !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      #max-auth-overlay .auth-tab.active {
+        background: linear-gradient(135deg, rgba(222,212,252,0.92), rgba(196,174,248,0.72)) !important;
+        border-color: rgba(255,255,255,0.68) !important;
+        color: #1f1a18 !important;
+        box-shadow: var(--lavender-caustic-shadow) !important;
+      }
+      #max-auth-overlay [data-auth-provider="gmail"].active {
+        background: linear-gradient(135deg, rgba(218,242,206,0.92), rgba(170,228,168,0.72)) !important;
+        box-shadow: var(--mint-caustic-shadow) !important;
+      }
+      #max-auth-overlay .auth-input,
+      #max-auth-overlay .otp-box {
+        background: rgba(255,255,255,0.58) !important;
+        border: 1px solid rgba(255,255,255,0.82) !important;
+        color: #1f1a18 !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      #max-auth-overlay .profile-choice-card {
+        background: rgba(255,255,255,0.38) !important;
+        border: 1px solid rgba(255,255,255,0.72) !important;
+        color: #1f1a18 !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      #max-auth-overlay .profile-choice-card.selected {
+        background: var(--glass-lavender-bg) !important;
+        border-color: rgba(182,134,248,0.7) !important;
+        box-shadow: var(--lavender-caustic-shadow) !important;
+      }
+      #max-auth-overlay .profile-choice-card strong { color: #1f1a18 !important; }
+      #max-auth-overlay .auth-btn-primary {
+        background: linear-gradient(135deg, #7c83e8, #9c7bf2) !important;
+        border: 1px solid rgba(255,255,255,0.72) !important;
+        box-shadow: 0 12px 26px rgba(124,131,232,0.32), inset 0 1.5px 1.5px rgba(255,255,255,0.78) !important;
+      }
+      #max-auth-overlay .auth-btn-secondary {
+        background: var(--glass-mint-bg) !important;
+        color: #143322 !important;
+        border: 1px solid rgba(255,255,255,0.72) !important;
+      }
+      #max-auth-overlay .auth-signout-btn {
+        background: rgba(248, 196, 196, 0.48) !important;
+        color: #7f1d1d !important;
+        border-color: rgba(255,255,255,0.72) !important;
+      }
+      #max-auth-overlay .auth-saved-chip {
+        background: rgba(255,255,255,0.48) !important;
+        color: #1f1a18 !important;
+        border-color: rgba(255,255,255,0.72) !important;
+      }
+      @media (max-width: 480px) {
+        #max-auth-overlay { padding: 12px !important; align-items: flex-start !important; }
+        #max-auth-overlay .auth-card { max-width: 360px !important; border-radius: 26px !important; margin: 8px auto !important; }
       }
     `;
     document.head.appendChild(style);
@@ -838,6 +924,7 @@
         showStatus('Enter a valid Gmail address.', 'err');
         return;
       }
+      const uid = `user_${(await sha256Hex(norm.identifier)).slice(0, 16)}`;
 
       const pin = (document.getElementById('auth-pin-input').value || '').trim();
       if (!/^\d{4}$/.test(pin)) {
@@ -932,6 +1019,7 @@
 
           const session = {
             userId: norm.userId,
+            uid,
             provider: 'gmail',
             identifier: norm.identifier,
             username,
@@ -995,6 +1083,7 @@
 
         const session = {
           userId: existing.userId,
+          uid,
           provider: existing.provider,
           identifier: existing.identifier,
           username: existing.username,
@@ -1070,8 +1159,12 @@
 
   window.MAX_AUTH = Object.freeze({
     getSession,
+    getUser: () => {
+      const sess = getSession();
+      return sess ? { id: sess.uid || sess.userId, uid: sess.uid || sess.userId, name: sess.username, email: sess.identifier } : { id: 'guest_local', uid: 'guest_local', name: 'User', email: '' };
+    },
     getUsername: () => getSession()?.username || 'guest',
-    getUserId: () => getSession()?.userId || 'guest',
+    getUserId: () => getSession()?.uid || 'guest_local',
     getVaultKey: () => getSession()?.vaultKey || null,
     getProfileType: () => getSession()?.profileType || 'scholar',
     isLoggedIn: () => Boolean(getSession()?.vaultKey),

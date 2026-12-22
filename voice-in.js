@@ -4,7 +4,7 @@
   'use strict';
 
   const FALLBACK_PROXY = 'https://max-ai-proxy.purnasekhar948.workers.dev';
-  const AUTO_SEND_SILENCE_MS = 3500; // 2s pause will NEVER cut you off; auto-sends after 3.5s true silence
+  const AUTO_SEND_SILENCE_MS = 3200; // 2s pause will NEVER cut you off; auto-sends after 3.2s true silence
   const COUNTDOWN_SHOW_MS = 1600;    // Shows countdown only after 1.6s of silence
   const NO_SPEECH_TIMEOUT_MS = 12000;
   const MAX_RECORD_MS = 60000;
@@ -86,7 +86,6 @@
         <div class="voice-hud-transcript" id="voice-hud-transcript">Speak freely — auto-sends when you finish...</div>
       </div>
       <div class="voice-hud-actions">
-        <button type="button" id="voice-hud-send" class="voice-hud-btn voice-hud-send" title="Send immediately (optional)">✓</button>
         <button type="button" id="voice-hud-cancel" class="voice-hud-btn voice-hud-cancel" title="Cancel">✕</button>
       </div>
     `;
@@ -95,10 +94,6 @@
     if (composerWrap) composerWrap.prepend(hud);
     else document.body.appendChild(hud);
 
-    hud.querySelector('#voice-hud-send')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      stop();
-    });
     hud.querySelector('#voice-hud-cancel')?.addEventListener('click', (e) => {
       e.stopPropagation();
       cancel();
@@ -464,19 +459,27 @@
       const source = audioCtx.createMediaStreamSource(mediaStream);
       const hp = audioCtx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.value = 260;
+      hp.frequency.value = 280;
 
       const lp = audioCtx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 3400;
+      lp.frequency.value = 3200;
 
       analyserNode = audioCtx.createAnalyser();
       analyserNode.fftSize = 512;
       analyserNode.smoothingTimeConstant = 0.3;
 
+      const compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -24;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 3;
+      compressor.attack.value = 0.006;
+      compressor.release.value = 0.12;
+
       source.connect(hp);
       hp.connect(lp);
-      lp.connect(analyserNode);
+      lp.connect(compressor);
+      compressor.connect(analyserNode);
 
       const pcmBuf = new Float32Array(analyserNode.fftSize);
 
@@ -491,18 +494,30 @@
           const rms = Math.sqrt(sumSq / pcmBuf.length);
           if (rms > peakRms) peakRms = rms;
 
-          if (now - recordStartTime < 350) {
+          if (now - recordStartTime < 450) {
             ambientSamples.push(rms);
             const avg = ambientSamples.reduce((a, b) => a + b, 0) / ambientSamples.length;
             noiseFloor = Math.max(0.012, Math.min(0.06, avg * 2.3 + 0.008));
             return;
           }
 
-          // When live captions work (Chrome/Edge), only count strong speech as activity so fan noise never blocks auto-send
-          const vocalThreshold = liveCaptionsBlocked ? noiseFloor : Math.max(0.025, noiseFloor * 1.45);
-          if (rms > vocalThreshold) {
+          const frequencyData = new Uint8Array(analyserNode.frequencyBinCount);
+          analyserNode.getByteFrequencyData(frequencyData);
+          const binHz = audioCtx.sampleRate / analyserNode.fftSize;
+          let vocalEnergy = 0;
+          let rejectEnergy = 0;
+          for (let i = 0; i < frequencyData.length; i += 1) {
+            const hz = i * binHz;
+            if (hz >= 300 && hz <= 2800) vocalEnergy += frequencyData[i] * frequencyData[i];
+            else if (hz < 250 || hz > 4000) rejectEnergy += frequencyData[i] * frequencyData[i];
+          }
+          const dominanceRatio = vocalEnergy / Math.max(1, rejectEnergy);
+
+          // When live captions work (Chrome/Edge), require sustained vocal dominance and strong RMS.
+          const rmsThreshold = Math.max(0.022, noiseFloor * 2.8);
+          if (rms > rmsThreshold && dominanceRatio > 1.6) {
             consecutiveVocalFrames += 1;
-            if (consecutiveVocalFrames >= 2) {
+            if (consecutiveVocalFrames >= 3) {
               lastSpeechActivityTime = now;
               if (!hasSpoken && liveCaptionsBlocked) {
                 hasSpoken = true;

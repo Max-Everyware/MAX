@@ -498,6 +498,16 @@ body.theme-dark .welcome-hero h1 span {
 
 .chat-log { width: 100%; max-width: 820px; display: flex; flex-direction: column; gap: 18px; }
 .msg-row { display: flex; width: 100%; animation: msgFadeIn 0.25s var(--spring); }
+.thinking-bubble { min-width: 96px; }
+.thinking-dots { display: flex; gap: 5px; align-items: center; height: 18px; }
+.thinking-dots span {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--ink-secondary);
+  animation: thinkingPulse 1s ease-in-out infinite;
+}
+.thinking-dots span:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes thinkingPulse { 0%,100% { opacity: 0.35; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-3px); } }
 @keyframes msgFadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .msg-row.user { justify-content: flex-end; }
 .msg-row.max, .msg-row.alert { justify-content: flex-start; }

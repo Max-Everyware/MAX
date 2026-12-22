@@ -4,7 +4,8 @@
   'use strict';
 
   const FALLBACK_PROXY = 'https://max-ai-proxy.purnasekhar948.workers.dev';
-  const MAX_CHUNK_CHARS = 170;
+  const MIN_CHUNK_CHARS = 140;
+  const MAX_CHUNK_CHARS = 220;
 
   let speaking = false;
   let playToken = 0;
@@ -12,6 +13,28 @@
   let activeAudio = null;
   let activeAbort = null;
   let activeBlobUrls = [];
+  let sharedAudioContext = null;
+
+  function prewarmAudio() {
+    try {
+      if (!sharedAudioContext) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) sharedAudioContext = new Ctx();
+      }
+      if (sharedAudioContext?.state === 'suspended') sharedAudioContext.resume().catch(() => {});
+      if (sharedAudioContext) {
+        const osc = sharedAudioContext.createOscillator();
+        const gain = sharedAudioContext.createGain();
+        gain.gain.value = 0.0001;
+        osc.connect(gain);
+        gain.connect(sharedAudioContext.destination);
+        osc.start();
+        osc.stop(sharedAudioContext.currentTime + 0.01);
+      }
+    } catch (_) {}
+  }
+  document.addEventListener('pointerdown', prewarmAudio, { passive: true, once: true });
+  document.addEventListener('keydown', prewarmAudio, { once: true });
 
   function getProxyBase() {
     const base = window.MAX_AI?.getProxyUrl?.() || FALLBACK_PROXY;
@@ -72,7 +95,7 @@
 
   function splitIntoChunks(text) {
     if (!text) return [];
-    const sentences = text.match(/[^.!?।\n]+[.!?।]?/g) || [text];
+    const sentences = text.match(/[^.!?,;\n]+(?:[.!?,;]|$)/g) || [text];
     const chunks = [];
     let buf = '';
 
@@ -162,7 +185,7 @@
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = langCode === 'tenglish' ? 'en-IN' : langCode;
-        utter.rate = 1.02;
+        utter.rate = 1.04;
         utter.pitch = 1.0;
         utter.onend = resolve;
         utter.onerror = resolve;
@@ -216,8 +239,9 @@
     const signal = activeAbort.signal;
 
     try {
-      // Pipelined lookahead queue: prefetch chunk i+1 while chunk i plays
+      // Pipelined lookahead queue: prefetch i+1 and i+2 while chunk i plays
       let nextPromise = chunks.length ? fetchChunkBlobUrl(chunks[0], tl, signal) : null;
+      let secondNextPromise = chunks.length > 1 ? fetchChunkBlobUrl(chunks[1], tl, signal).catch(() => null) : null;
 
       for (let i = 0; i < chunks.length; i += 1) {
         if (myToken !== playToken) break;
@@ -225,11 +249,10 @@
         const currentUrl = await nextPromise;
         if (myToken !== playToken) break;
 
-        if (i + 1 < chunks.length) {
-          nextPromise = fetchChunkBlobUrl(chunks[i + 1], tl, signal).catch(() => null);
-        } else {
-          nextPromise = null;
-        }
+        nextPromise = secondNextPromise;
+        secondNextPromise = i + 2 < chunks.length
+          ? fetchChunkBlobUrl(chunks[i + 2], tl, signal).catch(() => null)
+          : null;
 
         if (currentUrl) {
           await playBlobUrl(currentUrl, myToken);

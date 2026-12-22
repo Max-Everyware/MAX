@@ -3,8 +3,8 @@
 (function () {
   'use strict';
 
-  const SESSIONS_KEY = 'MAX_CHAT_SESSIONS_V1';
-  const ACTIVE_SESSION_KEY = 'MAX_ACTIVE_SESSION_ID';
+  const LEGACY_SESSIONS_KEY = 'MAX_CHAT_SESSIONS_V1';
+  const LEGACY_ACTIVE_SESSION_KEY = 'MAX_ACTIVE_SESSION_ID';
   const THEME_KEY = 'MAX_THEME_V6';
   const isNativeAPK = Boolean(window.Capacitor?.isNativePlatform?.());
 
@@ -23,6 +23,23 @@
   let pendingImageDataUrl = '';
   let pendingImageThumb = '';
 
+  function getCurrentVaultUid() {
+    try {
+      const session = JSON.parse(localStorage.getItem('max_auth_session_v1') || 'null');
+      if (session?.uid) return session.uid;
+      if (session?.userId) return `user_${String(session.userId).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16)}`;
+    } catch (_) {}
+    return 'guest_local';
+  }
+
+  function getSessionsKey() {
+    return `MAX_VAULT::${getCurrentVaultUid()}::SESSIONS`;
+  }
+
+  function getActiveSessionKey() {
+    return `MAX_VAULT::${getCurrentVaultUid()}::ACTIVE_SESSION`;
+  }
+
   let wakeActive = false;
   let wakeRec = null;
   let wakeRestartTimer = null;
@@ -30,6 +47,7 @@
   let wakeTriggeredLock = false;
 
   const WAKE_REGEX = /\b(?:hey\s+|eh\s+|hi\s+|ok\s+|okay\s+|oye\s+|a\s+)?(?:max|macs|marks|mag|macks|మాక్స్|मैक्स)\b/i;
+  const WAKE_COMMAND_REGEX = /^(?:(?:hey|eh|hi|ok|okay|oye|a)\s+)?(?:max|macs|marks|mag|macks|మాక్స్|मैक्स)\s*[,:-]?\s*(.+)$/i;
 
   function escapeHtml(str) {
     return String(str || '')
@@ -147,9 +165,24 @@
   /* ---- Multi-Session Chat History ---- */
   function loadSessions() {
     try {
-      const raw = JSON.parse(localStorage.getItem(SESSIONS_KEY) || '[]');
-      sessions = Array.isArray(raw) ? raw : [];
-      activeSessionId = localStorage.getItem(ACTIVE_SESSION_KEY) || '';
+      const uid = getCurrentVaultUid();
+      let raw = localStorage.getItem(getSessionsKey());
+      if (!raw && uid === 'guest_local') {
+        const legacy = localStorage.getItem(LEGACY_SESSIONS_KEY);
+        if (legacy) {
+          localStorage.setItem(getSessionsKey(), legacy);
+          localStorage.removeItem(LEGACY_SESSIONS_KEY);
+        }
+        raw = localStorage.getItem(getSessionsKey());
+        const legacyActive = localStorage.getItem(LEGACY_ACTIVE_SESSION_KEY);
+        if (legacyActive) {
+          localStorage.setItem(getActiveSessionKey(), legacyActive);
+          localStorage.removeItem(LEGACY_ACTIVE_SESSION_KEY);
+        }
+      }
+      const parsed = JSON.parse(raw || '[]');
+      sessions = Array.isArray(parsed) ? parsed : [];
+      activeSessionId = localStorage.getItem(getActiveSessionKey()) || '';
     } catch (_) {
       sessions = [];
       activeSessionId = '';
@@ -163,8 +196,8 @@
 
   function saveSessions() {
     try {
-      localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, 30)));
-      localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
+      localStorage.setItem(getSessionsKey(), JSON.stringify(sessions.slice(0, 100)));
+      localStorage.setItem(getActiveSessionKey(), activeSessionId);
     } catch (_) {}
   }
 
@@ -316,6 +349,17 @@
     renderHistorySidebar();
   }
 
+  function reloadVaultForCurrentUser() {
+    window.MAX_AI?.clearHistory?.();
+    pendingImageDataUrl = '';
+    pendingImageThumb = '';
+    document.getElementById('chat-log')?.replaceChildren();
+    document.getElementById('manual-input') && (document.getElementById('manual-input').value = '');
+    loadSessions();
+    renderActiveChat();
+    renderHistorySidebar();
+  }
+
   function addMessage(sender, text) {
     if (!text) return;
     const thumb = sender === 'user' ? pendingImageThumb : '';
@@ -334,6 +378,25 @@
       saveSessions();
       renderHistorySidebar();
     }
+  }
+
+  function addThinkingIndicator() {
+    const log = document.getElementById('chat-log');
+    if (!log) return null;
+    const hero = document.getElementById('welcome-hero');
+    if (hero) hero.classList.add('hidden');
+    const row = document.createElement('div');
+    row.id = 'max-thinking-indicator';
+    row.className = 'msg-row max';
+    row.innerHTML = '<div class="msg-bubble thinking-bubble"><div class="msg-sender">MAX</div><div class="thinking-dots"><span></span><span></span><span></span></div></div>';
+    log.appendChild(row);
+    const stage = log.parentElement;
+    if (stage) stage.scrollTop = stage.scrollHeight;
+    return row;
+  }
+
+  function removeThinkingIndicator() {
+    document.getElementById('max-thinking-indicator')?.remove();
   }
 
   function setState(state) {
@@ -359,7 +422,7 @@
     // Clean wake-word handoff on state transitions
     if (wakeActive && !isNativeAPK) {
       if (state === 'idle' || state === 'shield') {
-        scheduleWakeRestart(400);
+        scheduleWakeRestart(250);
       } else {
         pauseWakeForMic();
       }
@@ -457,7 +520,7 @@
     }
   }
 
-  function scheduleWakeRestart(delayMs = 350) {
+  function scheduleWakeRestart(delayMs = 250) {
     if (!wakeActive || wakeRec || wakeTriggeredLock) return;
     if (window.MAX_VOICE_IN?.isActive?.() || window.MAX_VOICE?.isSpeaking?.()) return;
     if (wakeRestartTimer) clearTimeout(wakeRestartTimer);
@@ -493,11 +556,20 @@
           setState('listening');
           addAuditLog(`Wake trigger detected ("${heard}")`, 'safe');
 
-          // Release hardware mic cleanly (180ms) before opening HD recorder
-          setTimeout(() => {
-            wakeTriggeredLock = false;
-            window.MAX_VOICE_IN?.start?.();
-          }, 180);
+          const commandMatch = heard.match(WAKE_COMMAND_REGEX);
+          if (commandMatch && commandMatch[1]?.trim()) {
+            setTimeout(() => {
+              const input = document.getElementById('manual-input');
+              if (input) input.value = commandMatch[1].trim();
+              document.getElementById('send-btn')?.click();
+              wakeTriggeredLock = false;
+            }, 160);
+          } else {
+            setTimeout(() => {
+              wakeTriggeredLock = false;
+              window.MAX_VOICE_IN?.start?.();
+            }, 160);
+          }
           break;
         }
       }
@@ -511,19 +583,19 @@
         toggleWakeWord(false);
         return;
       }
-      if (wakeActive) scheduleWakeRestart(500);
+      if (wakeActive) scheduleWakeRestart(250);
     };
 
     rec.onend = () => {
       wakeRec = null;
-      if (wakeActive && !wakeTriggeredLock) scheduleWakeRestart(350);
+      if (wakeActive && !wakeTriggeredLock) scheduleWakeRestart(250);
     };
 
     try {
       rec.start();
     } catch (_) {
       wakeRec = null;
-      if (wakeActive) scheduleWakeRestart(800);
+      if (wakeActive) scheduleWakeRestart(250);
     }
   }
 
@@ -534,7 +606,7 @@
       if (!wakeRec && !wakeTriggeredLock && !window.MAX_VOICE_IN?.isActive?.() && !window.MAX_VOICE?.isSpeaking?.()) {
         startWakeListener();
       }
-    }, 5000);
+    }, 4000);
   }
 
   function stopWakeWatchdog() {
@@ -701,6 +773,8 @@
 
   window.MAX_UI = Object.assign(window.MAX_UI || {}, {
     addMessage,
+    addThinkingIndicator,
+    removeThinkingIndicator,
     setState,
     addAuditLog,
     createNewSession,
@@ -710,6 +784,8 @@
     consumePendingImage,
     toggleWakeWord,
     pauseWakeForMic,
+    reloadVaultForCurrentUser,
+    getCurrentVaultUid,
     applyTheme
   });
 })();
