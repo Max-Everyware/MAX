@@ -219,7 +219,8 @@
     const uid = session.uid || `user_${String(session.userId || 'guest').slice(0, 16)}`;
     safeSet(SYNC_USER_KEY, uid);
     safeSet(LANG_STORAGE_KEY, activeLang);
-    window.MAX_VOICE_IN?.setLang?.(activeLang);
+    const languageName = activeLang === 'te-IN' ? 'Telugu' : activeLang === 'hi-IN' ? 'Hindi' : activeLang === 'en-IN' ? 'English' : activeLang;
+    window.MAX_AI?.setLanguage?.(languageName, activeLang);
 
     window.MAX_BRAIN?.setActiveUser?.(session.userId, {
       displayName: session.username,
@@ -455,12 +456,16 @@
         padding: 5px 11px !important;
         border-radius: 999px !important;
         margin-right: 6px !important;
-        border: 1px solid rgba(56, 189, 248, 0.45) !important;
-        background: rgba(15, 23, 42, 0.88) !important;
-        color: #e0f2fe !important;
+        border: 1.5px solid rgba(255,255,255,0.82) !important;
+        background: var(--glass-lavender-bg) !important;
+        color: #241640 !important;
         font-size: 12px !important;
         font-weight: 700 !important;
         cursor: pointer !important;
+      }
+      body.theme-dark #max-account-pill {
+        border-color: rgba(255,255,255,0.36) !important;
+        color: #f8fafc !important;
       }
     `;
     style.textContent += `

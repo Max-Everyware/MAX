@@ -121,6 +121,7 @@
   let savedMessages = [];
   let dbSaveTimer = null;
   let isRestoring = false;
+  let dispatchingInput = 0;
 
   try {
     const saved = localStorage.getItem(MOOD_STORAGE);
@@ -240,6 +241,8 @@
   }
 
   async function restoreProgressOnBoot() {
+    if (window.MAX_AUTH) return;
+
     let localSnap = null;
     try {
       localSnap = JSON.parse(localStorage.getItem(PROGRESS_LOCAL_KEY) || 'null');
@@ -583,6 +586,10 @@
     if (!text) return;
     window.MAX_UI?.addMessage(sender, text);
     recordMessage(sender, text);
+  }
+
+  function pushUserInput(text) {
+    if (!dispatchingInput) pushChat('user', text);
   }
 
   function say(text, sender, forcedLangCode) {
@@ -1008,7 +1015,7 @@
       const turnOn = /(\b(on|activate|enable|start|open|chey|pettu|chalu)\b|ఆన్|చెయ్|పెట్టు|चालू|ऑन)/i.test(clean);
       if (turnOff || turnOn) {
         const nextState = !turnOff;
-        window.MAX_UI?.addMessage?.('user', clean);
+        pushUserInput(clean);
         window.MAX_SHIELD?.setActive?.(nextState);
         const msg = nextState
           ? `# AI Shield Active\n\n\`AI Shield Mode is now ON.\` Live phishing link blocking and personal data scrubbing are armed.`
@@ -1024,7 +1031,7 @@
       const off = /(\b(off|stop|disable)\b|ఆఫ్|बंद|ऑफ)/i.test(clean);
       const on = /(\b(on|start|enable|activate)\b|ఆన్|चालू|ऑन)/i.test(clean);
       if (off || on) {
-        window.MAX_UI?.addMessage?.('user', clean);
+        pushUserInput(clean);
         const enabled = window.MAX_UI?.toggleWakeWord?.(!off);
         const msg = enabled
           ? `\`"MAX" Wake Mode is ON.\` Say "Hey MAX" or "Eh MAX" anytime to activate me.`
@@ -1044,7 +1051,7 @@
     if (hasLangIntent && clean.length <= 70) {
       for (const item of LANG_MAP_V6) {
         if (item.re.test(clean)) {
-          window.MAX_UI?.addMessage?.('user', clean);
+          pushUserInput(clean);
           window.MAX_AI?.setLanguage?.(item.name, item.code);
           window.MAX_UI?.addMessage?.('max', item.reply);
           window.MAX_VOICE?.speak?.(item.reply, item.code);
@@ -1058,7 +1065,7 @@
       const off = /\b(off|stop|disable)\b/i.test(clean);
       const on = /\b(on|start|enable|activate)\b/i.test(clean);
       if (off || on) {
-        window.MAX_UI?.addMessage?.('user', clean);
+        pushUserInput(clean);
         const enabled = window.MAX_UI?.toggleWakeWord?.(!off);
         const msg = enabled
           ? `\`"MAX" Wake Mode is ON.\` Say "Hey MAX" or "Eh MAX" anytime to activate me.`
@@ -1083,7 +1090,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
 
   const shieldCheck = window.MAX_SHIELD?.inspectInput?.(cleanText);
   if (shieldCheck?.blocked) {
-    window.MAX_UI?.addMessage?.('user', cleanText);
+    pushUserInput(cleanText);
     window.MAX_UI?.addMessage?.('alert', shieldCheck.warning);
     window.MAX_VOICE?.speak?.(shieldCheck.warning);
     return;
@@ -1119,7 +1126,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
 
     const pwMatch = cleanText.match(/^check\s+password\s+(.+)$/i);
     if (pwMatch) {
-      pushChat('user', 'check password [HIDDEN]');
+      pushUserInput('check password [HIDDEN]');
       const res = window.MAX_SHIELD.checkPasswordStrength(pwMatch[1]);
       const tipStr = res.tips.length ? ` Tips: ${res.tips.join(' ')}` : ' Great password hygiene.';
       say(`Offline password audit: ${res.rating}, entropy ${res.entropy} bits, estimated crack time ${res.crackTime}.${tipStr}`, 'max', 'en-IN');
@@ -1128,7 +1135,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
 
     const setPinMatch = cleanText.match(/^set\s+pin\s+(\d{4})(?:\s+(\d{4}))?$/i);
     if (setPinMatch) {
-      pushChat('user', 'set pin ••••');
+      pushUserInput('set pin ••••');
       const res = await window.MAX_AGE_POLICY?.setPin(setPinMatch[1], setPinMatch[2]);
       say(res?.message || 'Age policy module not loaded.', res?.ok ? 'max' : 'alert', 'en-IN');
       return;
@@ -1137,7 +1144,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
     const modePinMatch = cleanText.match(/^(child|teen|adult|standard)\s+mode(?:\s+(\d{4}))?$/i);
     if (modePinMatch) {
       const targetTier = modePinMatch[1].toLowerCase() === 'standard' ? 'adult' : modePinMatch[1].toLowerCase();
-      pushChat('user', modePinMatch[2] ? `${targetTier} mode ••••` : `${targetTier} mode`);
+      pushUserInput(modePinMatch[2] ? `${targetTier} mode ••••` : `${targetTier} mode`);
       if (!window.MAX_AGE_POLICY) { say('Add age-policy.js to index.html to enable Age Policy tiers.', 'alert', 'en-IN'); return; }
       const res = await window.MAX_AGE_POLICY.setTier(targetTier, modePinMatch[2]);
       if (res.needsPin) {
@@ -1152,7 +1159,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
     }
 
     const preScrub = window.MAX_SHIELD?.scrubPrivacy(cleanText) || { cleanText, scrubbedCount: 0 };
-    pushChat('user', preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
+    pushUserInput(preScrub.scrubbedCount > 0 ? preScrub.cleanText : cleanText);
 
     // Emergency Lockdown / Panic Mode (strict command match so normal questions never wipe chats)
     if (
@@ -1363,6 +1370,47 @@ if (handlePriorityCommandsV6(cleanText)) return;
     void source;
   }
 
+  window.MAX_SEND = async function (rawText, source = 'text') {
+    const text = String(rawText || '').trim();
+    if (!text) return;
+
+    const input = document.getElementById('manual-input');
+    if (input) input.value = '';
+    document.getElementById('max-live-voice-hud')?.classList.add('hidden');
+
+    try {
+      window.MAX_UI?.addMessage?.('user', text);
+    } catch (error) {
+      window.MAX_UI?.addAuditLog?.(`Could not render user message: ${error?.message || error}`, 'danger');
+    }
+
+    dispatchingInput += 1;
+    try {
+      await handleInput(text, source);
+    } catch (error) {
+      window.MAX_UI?.removeThinkingIndicator?.();
+      window.MAX_UI?.addAuditLog?.(`Input processing failed: ${error?.message || error}`, 'danger');
+      try {
+        const reply = await window.MAX_AI?.ask?.(text);
+        window.MAX_UI?.addMessage?.('max', reply || 'I could not complete that request. Please try again.');
+      } catch (fallbackError) {
+        window.MAX_UI?.addAuditLog?.(`AI fallback failed: ${fallbackError?.message || fallbackError}`, 'danger');
+        window.MAX_UI?.addMessage?.('max', 'I could not reach the assistant service. Please try again.');
+      }
+    } finally {
+      dispatchingInput = Math.max(0, dispatchingInput - 1);
+    }
+  };
+
+  window.MAX_UI?.setInputHandler?.(async (text, source) => {
+    dispatchingInput += 1;
+    try {
+      await handleInput(text, source);
+    } finally {
+      dispatchingInput = Math.max(0, dispatchingInput - 1);
+    }
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     setupDualMoodUI();
     injectLanguagePicker();
@@ -1373,7 +1421,6 @@ if (handlePriorityCommandsV6(cleanText)) return;
     }
 
     const micBtn = document.getElementById('mic-btn');
-    const stopBtn = document.getElementById('stop-btn');
     const shieldBtn = document.getElementById('shield-toggle');
     const sendBtn = document.getElementById('send-btn');
     const inputEl = document.getElementById('manual-input');
@@ -1402,8 +1449,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
     const submitText = () => {
       const val = inputEl?.value.trim();
       if (!val) return;
-      inputEl.value = '';
-      handleInput(val, 'text');
+      window.MAX_SEND?.(val, 'text');
     };
 
     sendBtn?.addEventListener('click', submitText);
@@ -1421,7 +1467,7 @@ if (handlePriorityCommandsV6(cleanText)) return;
       if (document.visibilityState === 'hidden') saveProgressToCloud(true);
     });
 
-    window.MAX_VOICE_IN?.onCommand((transcript, source) => handleInput(transcript, source));
+    window.MAX_VOICE_IN?.onCommand((transcript, source) => window.MAX_SEND?.(transcript, source || 'voice'));
 
     // Restore previous progress from Local Cache + Cloudflare Database Server
     restoreProgressOnBoot();

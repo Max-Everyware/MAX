@@ -80,15 +80,14 @@
     replyCache.clear();
     window.MAX_VOICE_IN?.setLang?.(cleanCode);
     window.MAX_VOICE?.setLang?.(cleanCode);
+    const langSelect = document.getElementById('max-lang-picker');
 
-    const picker = document.getElementById('max-lang-picker');
-    if (picker) {
-      const opt = Array.from(picker.options).find(
-        (o) =>
-          o.dataset.name?.toLowerCase() === cleanName.toLowerCase() ||
-          o.value.toLowerCase() === cleanCode.toLowerCase()
+    if (langSelect) {
+      const opt = Array.from(langSelect.options).find(
+        (o) => o.dataset.name?.toLowerCase() === cleanName.toLowerCase() ||
+          o.value.split('|')[1]?.toLowerCase() === cleanCode.toLowerCase()
       );
-      if (opt) picker.value = opt.value;
+      if (opt) langSelect.value = opt.value;
     }
 
     window.MAX_UI?.addAuditLog(`Language synced to ${cleanName} (${cleanCode}).`, 'safe');
@@ -206,7 +205,7 @@
       .trim();
   }
 
-  function buildSystemInstruction() {
+  function buildSystemInstruction(liveContext = '') {
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
     const lang = getLanguage();
@@ -242,6 +241,8 @@
     return [
       `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, an autonomous voice, vision, and gesture AI assistant with AI Shield Mode, Hand Gestures, and Live World Location lookup.`,
       'GLOBAL KNOWLEDGE RULE: Always provide a direct, accurate, comprehensive answer for valid world-knowledge, academic, scientific, coding, historical, current-affairs, technical, or everyday-life questions. Never say "not in my database" or imply that a valid question is outside your knowledge.',
+      'FACTUAL ACCURACY RULE: Never invent or guess street addresses, phone numbers, or URLs (including placeholders such as "123, ABC Street"). Use only details supported by supplied live source excerpts; if a detail is not verified, say so plainly.',
+      liveContext ? `LIVE SOURCE EXCERPTS (use only when relevant, and identify sources for specific claims):\n${liveContext}` : '',
       userContext,
       personaRule,
       langRule,
@@ -252,7 +253,7 @@
       .join('\n\n');
   }
 
-  async function callGlobalProxy(userText, imageDataUrl) {
+  async function callGlobalProxy(userText, imageDataUrl, liveContext) {
     const userContent = imageDataUrl
       ? [
           { type: 'text', text: userText },
@@ -261,7 +262,7 @@
       : userText;
 
     const messages = [
-      { role: 'system', content: buildSystemInstruction() },
+      { role: 'system', content: buildSystemInstruction(liveContext) },
       ...history.map((h) => ({ role: h.role, content: h.text })),
       { role: 'user', content: userContent }
     ];
@@ -293,9 +294,9 @@
     }
   }
 
-  async function callDirectGroq(apiKey, userText) {
+  async function callDirectGroq(apiKey, userText, liveContext) {
     const messages = [
-      { role: 'system', content: buildSystemInstruction() },
+      { role: 'system', content: buildSystemInstruction(liveContext) },
       ...history.map((h) => ({ role: h.role, content: h.text })),
       { role: 'user', content: userText }
     ];
@@ -319,22 +320,80 @@
     return { ok: false, status: 429, error: 'Local key exhausted' };
   }
 
-  async function fetchLightweightWebAnswer(query) {
-    if (!navigator.onLine) return '';
-    try {
-      const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-      const res = await fetch(url);
-      if (!res.ok) return '';
-      const data = await res.json();
-      const abstract = String(data?.AbstractText || '').trim();
-      const heading = String(data?.Heading || '').trim();
-      if (abstract) {
-        return `# ${heading || 'Answer'}\n\n${abstract}\n\n` +
-          `\`This answer was enriched from DuckDuckGo Instant Answer data.\`\n\n` +
-          `### Follow-Up\nWould you like me to explain this topic in more depth?`;
-      }
-    } catch (_) {}
+  function needsLiveFacts(query) {
+    return /\b(who|what|when|where|which|whose|whom|current|latest|today|recent|address|phone|website|population|capital|location|located|price|winner|president|ceo|founder|born|died|election|weather|distance|nearby|map|how many|how much|how far)\b/i.test(query) ||
+      /\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b/.test(query) ||
+      /\b(?:in|near|at|around)\s+[A-Z][a-z]+/i.test(query);
+  }
+
+  function safeSearchQuery(query) {
+    return String(query || '')
+      .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, ' ')
+      .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, ' ')
+      .replace(/\b(?:my name is|my address is|my phone is|my number is|my home is|my location is)\b[\s\S]*$/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240);
+  }
+
+  function firstRelatedAnswer(items) {
+    if (!Array.isArray(items)) return '';
+    for (const item of items) {
+      if (item?.Text) return String(item.Text).trim();
+      const nested = firstRelatedAnswer(item?.Topics);
+      if (nested) return nested;
+    }
     return '';
+  }
+
+  async function fetchFactualContext(userText) {
+    if (!navigator.onLine || !needsLiveFacts(userText)) return '';
+    const query = safeSearchQuery(userText);
+    if (!query) return '';
+    const title = query
+      .replace(/^(?:who|what|when|where|which|tell me about|explain|find|search for)\s+/i, '')
+      .replace(/^(?:is|was|are|were|did|does|do|has|have)\s+/i, '')
+      .replace(/\b(?:is|was|are|were|did|does|do|has|have|the|a|an|in|on|at|of|for|to|born|died|located|population|capital|address|phone|website)\b/gi, ' ')
+      .replace(/[?!.]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+/g, '_')
+      .trim();
+    if (!title) return '';
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const wikipediaUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
+    const duckDuckGoUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+    const fetchJson = async (url) => {
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) return null;
+        return await response.json();
+      } catch (_) {
+        return null;
+      }
+    };
+
+    try {
+      const [wiki, ddg] = await Promise.all([
+        fetchJson(wikipediaUrl),
+        fetchJson(duckDuckGoUrl)
+      ]);
+      const excerpts = [];
+      const wikiText = String(wiki?.extract || '').trim();
+      if (wikiText) {
+        const wikiSource = wiki?.content_urls?.desktop?.page || wikipediaUrl;
+        excerpts.push(`Wikipedia (${wiki?.title || title}): ${wikiText.slice(0, 1200)}\nSource: ${wikiSource}`);
+      }
+      const ddgText = String(ddg?.AbstractText || ddg?.Answer || firstRelatedAnswer(ddg?.RelatedTopics) || '').trim();
+      if (ddgText) {
+        const ddgSource = ddg?.AbstractURL || ddg?.Results?.[0]?.FirstURL || duckDuckGoUrl;
+        excerpts.push(`DuckDuckGo Instant Answer: ${ddgText.slice(0, 1200)}\nSource: ${ddgSource}`);
+      }
+      return excerpts.join('\n\n');
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   async function ask(userText) {
@@ -353,8 +412,9 @@
     const lang = getLanguage();
     const titlePart = mood === 'professional' ? `::${getProTitle()}` : '';
     const cacheKey = `${lang.code}::${mood}${titlePart}::${cleanText.toLowerCase()}`;
+    const factualQuery = needsLiveFacts(cleanText);
 
-    if (!pendingImg) {
+    if (!pendingImg && !factualQuery) {
       const cached = replyCache.get(cacheKey);
       if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
         window.MAX_UI?.addAuditLog('Instant local cache hit.', 'safe');
@@ -376,14 +436,15 @@
     let lastStatus = 0;
 
     try {
+      const liveContext = await fetchFactualContext(cleanText);
       if (isProxyConfigured()) {
-        const res = await callGlobalProxy(cleanText, pendingImg);
+        const res = await callGlobalProxy(cleanText, pendingImg, liveContext);
         if (res.ok) {
           history.push({ role: 'user', text: pendingImg ? `[Image] ${cleanText}` : cleanText });
           history.push({ role: 'assistant', text: res.text });
           while (history.length > MAX_HISTORY_TURNS * 2) history.splice(0, 2);
 
-          if (!pendingImg) {
+          if (!pendingImg && !factualQuery) {
             replyCache.set(cacheKey, { text: res.text, ts: Date.now() });
             if (replyCache.size > 40) replyCache.delete(replyCache.keys().next().value);
           }
@@ -400,7 +461,7 @@
 
       const localGroqKeys = getAllLocalKeys().filter((k) => detectProvider(k) === 'groq');
       for (const k of localGroqKeys) {
-        const res = await callDirectGroq(k, cleanText);
+        const res = await callDirectGroq(k, cleanText, liveContext);
         if (res.ok) {
           history.push({ role: 'user', text: cleanText });
           history.push({ role: 'assistant', text: res.text });
@@ -409,9 +470,12 @@
         }
       }
 
+      if (factualQuery && liveContext) {
+        return `# Live Source Findings\n\n${liveContext}\n\n` +
+          `\`These excerpts are source-backed; confirm details directly with the linked sources.\`\n\n` +
+          `### Follow-Up\nWould you like me to compare or explain these sources?`;
+      }
       if (lastStatus === 429) return window.MAX_FALLBACK?.getReply(cleanText, 'rate_limit');
-      const webAnswer = await fetchLightweightWebAnswer(cleanText);
-      if (webAnswer) return webAnswer;
       return `# M.A.X. Answer\n\nI could not reach the live model for this question. ` +
         `\`Please retry when the cloud connection is available.\`\n\n` +
         `### Follow-Up\nShould I try answering in a more general form now?`;

@@ -704,6 +704,19 @@ body.theme-dark .mic-btn.listening { color: #ffffff; }
 .send-btn { background: var(--glass-lavender-bg); color: #261844; box-shadow: var(--lavender-caustic-shadow); }
 body.theme-dark .send-btn { color: #ffffff; }
 
+#max-account-pill,
+#auth-open-btn {
+  background: var(--glass-lavender-bg) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.82) !important;
+  color: #241640 !important;
+  box-shadow: var(--lavender-caustic-shadow);
+}
+body.theme-dark #max-account-pill,
+body.theme-dark #auth-open-btn {
+  border-color: rgba(255, 255, 255, 0.36) !important;
+  color: #f8fafc !important;
+}
+
 .logs-drawer {
   position: fixed; right: 26px; bottom: 98px; width: min(390px, calc(100vw - 32px));
   max-height: 290px; border-radius: 24px; display: flex; flex-direction: column; z-index: 60;

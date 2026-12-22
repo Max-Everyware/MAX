@@ -22,6 +22,7 @@
   let activeSessionId = '';
   let pendingImageDataUrl = '';
   let pendingImageThumb = '';
+  let inputHandler = null;
 
   function getCurrentVaultUid() {
     try {
@@ -399,6 +400,28 @@
     document.getElementById('max-thinking-indicator')?.remove();
   }
 
+  async function sendInput(rawText, source = 'text') {
+    const text = String(rawText || '').trim();
+    if (!text) return;
+    const input = document.getElementById('manual-input');
+    if (input) input.value = '';
+    document.getElementById('max-live-voice-hud')?.classList.add('hidden');
+    addMessage('user', text);
+    try {
+      if (typeof inputHandler === 'function') await inputHandler(text, source);
+    } catch (error) {
+      removeThinkingIndicator();
+      addAuditLog(`Input dispatch failed: ${error?.message || error}`, 'danger');
+      try {
+        const reply = await window.MAX_AI?.ask?.(text);
+        addMessage('max', reply || 'I could not complete that request. Please try again.');
+      } catch (fallbackError) {
+        addAuditLog(`AI fallback failed: ${fallbackError?.message || fallbackError}`, 'danger');
+        addMessage('max', 'I could not reach the assistant service. Please try again.');
+      }
+    }
+  }
+
   function setState(state) {
     const glow = document.getElementById('max-edge-glow');
     const micBtn = document.getElementById('mic-btn');
@@ -560,15 +583,15 @@
           if (commandMatch && commandMatch[1]?.trim()) {
             setTimeout(() => {
               const input = document.getElementById('manual-input');
-              if (input) input.value = commandMatch[1].trim();
-              document.getElementById('send-btn')?.click();
+              if (input) input.value = '';
+              window.MAX_SEND?.(commandMatch[1].trim(), 'wake-word');
               wakeTriggeredLock = false;
-            }, 160);
+            }, 180);
           } else {
             setTimeout(() => {
               wakeTriggeredLock = false;
               window.MAX_VOICE_IN?.start?.();
-            }, 160);
+            }, 180);
           }
           break;
         }
@@ -775,6 +798,8 @@
     addMessage,
     addThinkingIndicator,
     removeThinkingIndicator,
+    setInputHandler: (handler) => { inputHandler = typeof handler === 'function' ? handler : null; },
+    sendInput,
     setState,
     addAuditLog,
     createNewSession,
@@ -788,4 +813,6 @@
     getCurrentVaultUid,
     applyTheme
   });
+
+  window.MAX_SEND = sendInput;
 })();

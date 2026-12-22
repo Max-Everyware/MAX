@@ -4,7 +4,7 @@
   'use strict';
 
   const FALLBACK_PROXY = 'https://max-ai-proxy.purnasekhar948.workers.dev';
-  const AUTO_SEND_SILENCE_MS = 3200; // 2s pause will NEVER cut you off; auto-sends after 3.2s true silence
+  const AUTO_SEND_SILENCE_MS = 3000; // A 2s mid-sentence pause does not end the utterance.
   const COUNTDOWN_SHOW_MS = 1600;    // Shows countdown only after 1.6s of silence
   const NO_SPEECH_TIMEOUT_MS = 12000;
   const MAX_RECORD_MS = 60000;
@@ -237,7 +237,7 @@
         sessionInterim = '';
         liveCaptionRec = null;
 
-        // If user is still in the 3.5s pause window, immediately keep listening!
+        // Keep listening across browser recognition restarts during the silence window.
         if (active && !cancelRequested && !manualSendRequested && !liveCaptionsBlocked) {
           const silentMs = Date.now() - lastSpeechActivityTime;
           if (!hasSpoken || silentMs < AUTO_SEND_SILENCE_MS - 300) {
@@ -278,6 +278,10 @@
     if (!clean) return;
 
     const input = document.getElementById('manual-input');
+    if (typeof window.MAX_SEND === 'function') {
+      window.MAX_SEND(clean, 'voice');
+      return;
+    }
     if (typeof commandHandler === 'function') {
       if (input) input.value = '';
       commandHandler(clean, source);
@@ -580,7 +584,7 @@
       if (instantLiveText) {
         showHud('SENDING ✓', instantLiveText, 'listening');
         resetToIdle(350);
-        emitTranscript(instantLiveText, 'voice-fast');
+        emitTranscript(instantLiveText, 'voice');
         return;
       }
 
@@ -597,7 +601,7 @@
       if (whisperText) {
         showHud('HEARD YOU ✓', whisperText, 'listening');
         resetToIdle(450);
-        emitTranscript(whisperText, 'voice-whisper');
+        emitTranscript(whisperText, 'voice');
       } else {
         showHud('TRY AGAIN', 'Could not understand audio — please speak clearly.', 'error');
         resetToIdle(2400);
