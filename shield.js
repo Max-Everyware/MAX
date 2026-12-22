@@ -1,24 +1,22 @@
-/* M.A.X. v6.0 — AI Shield Security Engine (Null-Safe Web + APK Control, PII Scrubber, URL Risk Scorer) */
+/* M.A.X. v6.1 — AI Shield Security Engine (Debounced Toggle Sync + PII Scrubber + URL Risk Scorer) */
 
 (function () {
   'use strict';
 
   const STORAGE_KEY = 'MAX_SHIELD_ACTIVE';
+  const TOGGLE_DEBOUNCE_MS = 420;
 
   const SUSPICIOUS_TLDS = /\.(tk|ml|ga|cf|gq|xyz|top|buzz|click|work|zip|mov|loan|ru)\b/i;
   const PHISHING_KEYWORDS = /(free-?money|claim-?prize|urgent-?kyc|verify-?bank|update-?pan|lottery|otp-?verify|login-?secure|account-?suspend|bit\.ly|tinyurl\.com)/i;
   const URL_REGEX = /\b((?:https?:\/\/|www\.)[^\s<>"']+|(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|xyz|tk|ml|top|co|gov|edu)(?:\/[^\s<>"']*)?)/gi;
 
   let active = false;
+  let lastToggleTs = 0;
   let lastRiskScore = 0;
   let lastRiskLevel = 'LOW';
 
   function loadInitialState() {
-    try {
-      active = localStorage.getItem(STORAGE_KEY) === 'true';
-    } catch (_) {
-      active = false;
-    }
+    try { active = localStorage.getItem(STORAGE_KEY) === 'true'; } catch (_) { active = false; }
   }
 
   function syncUI() {
@@ -46,18 +44,13 @@
   }
 
   function setActive(nextState, options = {}) {
-    const target = Boolean(nextState);
-    active = target;
-
-    try {
-      localStorage.setItem(STORAGE_KEY, String(active));
-    } catch (_) {}
+    active = Boolean(nextState);
+    try { localStorage.setItem(STORAGE_KEY, String(active)); } catch (_) {}
 
     if (!active) {
       lastRiskScore = 0;
       lastRiskLevel = 'LOW';
     }
-
     syncUI();
 
     if (!options.silent) {
@@ -69,7 +62,6 @@
       );
     }
 
-    // Notify native APK bridge if teammate exposes an Android security hook
     if (window.Capacitor?.isNativePlatform?.() && typeof window.MaxDeviceBridge?.setShieldState === 'function') {
       try { window.MaxDeviceBridge.setShieldState(active); } catch (_) {}
     }
@@ -79,38 +71,26 @@
   }
 
   function toggle() {
+    const now = Date.now();
+    if (now - lastToggleTs < TOGGLE_DEBOUNCE_MS) return active;
+    lastToggleTs = now;
     return setActive(!active);
   }
 
-  /* Scan URLs & Scrub Sensitive PII (Phone, Email, Aadhaar, Card, OTP) */
   function inspectInput(rawText) {
     const original = String(rawText || '');
     let sanitizedText = original;
     let score = 0;
     const flags = [];
 
-    // 1. URL Phishing Analysis
     const urls = original.match(URL_REGEX) || [];
     for (const u of urls) {
-      if (/^http:\/\//i.test(u)) {
-        score += 25;
-        flags.push('Unencrypted HTTP link');
-      }
-      if (SUSPICIOUS_TLDS.test(u)) {
-        score += 40;
-        flags.push('High-risk domain extension');
-      }
-      if (PHISHING_KEYWORDS.test(u)) {
-        score += 45;
-        flags.push('Phishing keyword or shortener');
-      }
-      if (/\d{1,3}(?:\.\d{1,3}){3}/.test(u)) {
-        score += 35;
-        flags.push('Direct raw IP link');
-      }
+      if (/^http:\/\//i.test(u)) { score += 25; flags.push('Unencrypted HTTP link'); }
+      if (SUSPICIOUS_TLDS.test(u)) { score += 40; flags.push('High-risk domain extension'); }
+      if (PHISHING_KEYWORDS.test(u)) { score += 45; flags.push('Phishing keyword or shortener'); }
+      if (/\d{1,3}(?:\.\d{1,3}){3}/.test(u)) { score += 35; flags.push('Direct raw IP link'); }
     }
 
-    // 2. PII Redaction when Shield is ON
     let piiRedacted = false;
     if (active) {
       const before = sanitizedText;
@@ -129,14 +109,7 @@
     }
 
     setRisk(score);
-
     const blocked = active && lastRiskScore >= 65;
-    if (flags.length) {
-      window.MAX_UI?.addAuditLog(
-        `Shield scan (${lastRiskScore}/100 ${lastRiskLevel}): ${flags.join(', ')}`,
-        blocked ? 'danger' : 'warn'
-      );
-    }
 
     return {
       blocked,
@@ -146,11 +119,7 @@
       sanitizedText,
       flags,
       warning: blocked
-        ? `# Shield Alert\n\n` +
-          `\`Blocked high-risk link (Risk Score: ${lastRiskScore}/100)\`\n\n` +
-          `- **Detected:** ${flags.join(', ')}\n` +
-          `- **Action:** Request stopped to protect your device and accounts.\n\n` +
-          `Do you want me to keep \`AI Shield\` armed or explain why this link is risky?`
+        ? `# Shield Alert\n\n\`Blocked high-risk link (Risk Score: ${lastRiskScore}/100)\`\n\n- **Detected:** ${flags.join(', ')}\n- **Action:** Stopped to keep your device safe.`
         : ''
     };
   }
@@ -158,8 +127,11 @@
   document.addEventListener('DOMContentLoaded', () => {
     loadInitialState();
     syncUI();
-    document.getElementById('shield-toggle')?.addEventListener('click', () => {
+    document.getElementById('shield-toggle')?.addEventListener('click', (e) => {
+      e.stopImmediatePropagation();
+      const prev = active;
       const nowOn = toggle();
+      if (nowOn === prev) return;
       const msg = nowOn
         ? `\`AI Shield Mode is now ON.\` Phishing URL protection and personal data scrubbing are active.`
         : `\`AI Shield Mode is now OFF.\` Standard assistant mode is active.`;
@@ -169,12 +141,11 @@
   });
 
   window.MAX_SHIELD = {
-    get isActive() {
-      return active;
-    },
+    get isActive() { return active; },
     setActive,
     toggle,
     inspectInput,
+    sanitizeInput: (raw) => ({ cleanText: String(raw || '').trim() }),
     getRiskScore: () => lastRiskScore,
     getRiskLevel: () => lastRiskLevel,
     syncUI

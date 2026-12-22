@@ -738,3 +738,158 @@ body.theme-dark .logs-header { color: #bae6fd; border-bottom-color: rgba(255, 25
   .gesture-pip { width: 168px; top: auto; bottom: 88px; right: 14px; }
   #gesture-video { height: 104px; }
 }
+/* ============================================================================
+   7. LIVE LIQUID-GLASS VOICE ANIMATION HUD (Orb + 14 Waveform Bars + Live Text)
+   ============================================================================ */
+.composer-wrap {
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.voice-hud {
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 26px;
+  animation: hudSlideUp 0.28s var(--spring);
+}
+
+@keyframes hudSlideUp {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.voice-hud.hud-error {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: linear-gradient(155deg, rgba(254, 226, 226, 0.72), rgba(254, 202, 202, 0.42));
+}
+body.theme-dark .voice-hud.hud-error {
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.voice-hud-orb {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--glass-lavender-bg);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  box-shadow: var(--lavender-caustic-shadow);
+  transition: transform 0.08s linear;
+}
+
+.voice-hud-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(167, 139, 250, 0.55);
+  animation: orbRipple 1.5s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes orbRipple {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+
+.voice-hud-core { font-size: 20px; position: relative; z-index: 1; }
+
+.voice-hud-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-hud-status {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #5b21b6;
+  text-transform: uppercase;
+}
+body.theme-dark .voice-hud-status { color: #7dd3fc; }
+
+.voice-hud-timer {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, monospace;
+  color: var(--ink-muted);
+}
+
+.voice-hud-bars {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.voice-bar {
+  width: 4px;
+  height: 18%;
+  min-height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #8b5cf6 0%, #3b82f6 65%, #10b981 100%);
+  transition: height 0.07s ease-out;
+}
+body.theme-dark .voice-bar {
+  background: linear-gradient(180deg, #bae6fd 0%, #60a5fa 60%, #c084fc 100%);
+}
+
+.voice-hud-transcript {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.4;
+  word-break: break-word;
+  max-height: 58px;
+  overflow-y: auto;
+}
+
+.voice-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.voice-hud-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.25px solid rgba(255, 255, 255, 0.85);
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.2s var(--spring);
+}
+.voice-hud-btn:hover { transform: scale(1.07); }
+.voice-hud-btn:active { transform: scale(0.94); }
+
+.voice-hud-send {
+  background: var(--glass-mint-bg);
+  color: #143322;
+  box-shadow: var(--mint-caustic-shadow);
+}
+.voice-hud-cancel {
+  background: var(--glass-clear-bg);
+  color: var(--ink-primary);
+  box-shadow: var(--clear-pill-shadow);
+}
