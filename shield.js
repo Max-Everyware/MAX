@@ -1,10 +1,10 @@
-/* M.A.X. v6.1 — AI Shield Security Engine (Debounced Toggle Sync + PII Scrubber + URL Risk Scorer) */
+/* M.A.X. v7.2 — AI Shield Security Engine (Includes scrubPrivacy + inspectInput + Debounced Toggle) */
 
 (function () {
   'use strict';
 
   const STORAGE_KEY = 'MAX_SHIELD_ACTIVE';
-  const TOGGLE_DEBOUNCE_MS = 420;
+  const TOGGLE_DEBOUNCE_MS = 400;
 
   const SUSPICIOUS_TLDS = /\.(tk|ml|ga|cf|gq|xyz|top|buzz|click|work|zip|mov|loan|ru)\b/i;
   const PHISHING_KEYWORDS = /(free-?money|claim-?prize|urgent-?kyc|verify-?bank|update-?pan|lottery|otp-?verify|login-?secure|account-?suspend|bit\.ly|tinyurl\.com)/i;
@@ -54,9 +54,9 @@
     syncUI();
 
     if (!options.silent) {
-      window.MAX_UI?.addAuditLog(
+      window.MAX_UI?.addAuditLog?.(
         active
-          ? 'AI Shield ACTIVATED — live phishing scanner & PII privacy scrubber armed.'
+          ? 'AI Shield ACTIVATED — phishing scanner & privacy scrubber armed.'
           : 'AI Shield DEACTIVATED — standard mode resumed.',
         active ? 'safe' : 'warn'
       );
@@ -66,7 +66,6 @@
       try { window.MaxDeviceBridge.setShieldState(active); } catch (_) {}
     }
 
-    window.MAX_APP?.saveProgress?.();
     return active;
   }
 
@@ -77,9 +76,19 @@
     return setActive(!active);
   }
 
+  function scrubPrivacy(rawText) {
+    const original = String(rawText || '');
+    if (!active) return original;
+    return original
+      .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[REDACTED-PHONE]')
+      .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED-EMAIL]')
+      .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-CARD]')
+      .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
+      .replace(/\b(otp|pin|password|passcode)\s*[:=-]?\s*\d{4,8}\b/gi, '$1: [REDACTED]');
+  }
+
   function inspectInput(rawText) {
     const original = String(rawText || '');
-    let sanitizedText = original;
     let score = 0;
     const flags = [];
 
@@ -91,21 +100,11 @@
       if (/\d{1,3}(?:\.\d{1,3}){3}/.test(u)) { score += 35; flags.push('Direct raw IP link'); }
     }
 
-    let piiRedacted = false;
-    if (active) {
-      const before = sanitizedText;
-      sanitizedText = sanitizedText
-        .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[REDACTED-PHONE]')
-        .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED-EMAIL]')
-        .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-CARD]')
-        .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
-        .replace(/\b(otp|pin|password|passcode)\s*[:=-]?\s*\d{4,8}\b/gi, '$1: [REDACTED]');
-
-      if (sanitizedText !== before) {
-        piiRedacted = true;
-        score = Math.max(score, 20);
-        flags.push('Personal data scrubbed locally before cloud send');
-      }
+    const sanitizedText = scrubPrivacy(original);
+    const piiRedacted = sanitizedText !== original;
+    if (piiRedacted) {
+      score = Math.max(score, 20);
+      flags.push('Personal data scrubbed locally before cloud send');
     }
 
     setRisk(score);
@@ -144,8 +143,9 @@
     get isActive() { return active; },
     setActive,
     toggle,
+    scrubPrivacy,
     inspectInput,
-    sanitizeInput: (raw) => ({ cleanText: String(raw || '').trim() }),
+    sanitizeInput: (raw) => ({ cleanText: scrubPrivacy(raw) }),
     getRiskScore: () => lastRiskScore,
     getRiskLevel: () => lastRiskLevel,
     syncUI
