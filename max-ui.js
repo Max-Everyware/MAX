@@ -5,7 +5,7 @@
 
   const LEGACY_SESSIONS_KEY = 'MAX_CHAT_SESSIONS_V1';
   const LEGACY_ACTIVE_SESSION_KEY = 'MAX_ACTIVE_SESSION_ID';
-  const THEME_KEY = 'MAX_THEME_V6';
+  const THEME_KEY = 'MAX_THEME';
   const isNativeAPK = Boolean(window.Capacitor?.isNativePlatform?.());
 
   // Non-blocking teammate Auth & Profile extension contract (Tasks #1, #2, #4)
@@ -441,7 +441,6 @@
 
     if (label && state === 'idle') label.textContent = 'READY';
     if (label && state === 'speaking') label.textContent = 'SPEAKING';
-
     // Clean wake-word handoff on state transitions
     if (wakeActive && !isNativeAPK) {
       if (state === 'idle' || state === 'shield') {
@@ -666,15 +665,20 @@
     return wakeActive;
   }
 
-  /* ---- Theme Switcher (Warm Cream Fluid Glass <-> Deep Ocean Dark Glass) ---- */
+  /* ---- Theme Switcher (Day Aero <-> Night Aero) ---- */
   function applyTheme(themeName) {
-    const isDark = themeName === 'dark';
-    document.body.classList.toggle('theme-dark', isDark);
-    try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'cream'); } catch (_) {}
+    const isDark = themeName === 'dark' || themeName === 'night';
+    const normalizedTheme = isDark ? 'night' : 'day';
+    if (window.MAX_AERO?.setTheme) window.MAX_AERO.setTheme(normalizedTheme);
+    else {
+      document.body.classList.toggle('theme-dark', isDark);
+      try { localStorage.setItem(THEME_KEY, normalizedTheme); } catch (_) {}
+    }
     const btn = document.getElementById('theme-toggle-btn');
     if (btn) {
       btn.textContent = isDark ? '☀️' : '🌙';
-      btn.title = isDark ? 'Switch to Warm Cream Fluid Glass' : 'Switch to Deep Ocean Dark Glass';
+      btn.title = isDark ? 'Switch to Day Aero' : 'Switch to Night Aero';
+      btn.setAttribute('aria-label', btn.title);
     }
   }
 
@@ -703,10 +707,10 @@
     renderHistorySidebar();
 
     // Load saved theme (default: Warm Cream Fluid Glass)
-    const savedTheme = localStorage.getItem(THEME_KEY) || 'cream';
+    const savedTheme = localStorage.getItem(THEME_KEY) || localStorage.getItem('MAX_THEME_V6') || 'day';
     applyTheme(savedTheme);
     document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
-      const next = document.body.classList.contains('theme-dark') ? 'cream' : 'dark';
+      const next = document.body.classList.contains('theme-dark') ? 'day' : 'night';
       applyTheme(next);
     });
 
