@@ -1,4 +1,4 @@
-/* M.A.X. v3.0 — Global Zero-Setup Multilingual AI Brain (Vision Image Upload + Dual Modes + Cloud DB Memory) */
+/* M.A.X. v6.0 — Structured Multilingual AI Brain (Rich Headings, Dark Highlight Pills, Follow-Ups, Vision) */
 
 (function () {
   'use strict';
@@ -11,7 +11,7 @@
   const LANG_NAME_STORAGE = 'MAX_LANG_NAME';
   const LANG_CODE_STORAGE = 'MAX_LANG_CODE';
   const PRO_TITLE_STORAGE = 'MAX_PRO_TITLE';
-  const MAX_HISTORY_TURNS = 4;
+  const MAX_HISTORY_TURNS = 5;
   const CACHE_TTL_MS = 10 * 60 * 1000;
 
   const GROQ_FREE_MODELS = [
@@ -41,8 +41,7 @@
   }
 
   function getProTitle() {
-    const saved = safeGet(PRO_TITLE_STORAGE).trim();
-    return saved || 'Sir';
+    return safeGet(PRO_TITLE_STORAGE).trim() || 'Sir';
   }
 
   function setProTitle(rawTitle) {
@@ -80,14 +79,19 @@
     history = [];
     replyCache.clear();
     window.MAX_VOICE_IN?.setLang?.(cleanCode);
+    window.MAX_VOICE?.setLang?.(cleanCode);
+
     const picker = document.getElementById('max-lang-picker');
     if (picker) {
       const opt = Array.from(picker.options).find(
-        (o) => o.dataset.name?.toLowerCase() === cleanName.toLowerCase()
+        (o) =>
+          o.dataset.name?.toLowerCase() === cleanName.toLowerCase() ||
+          o.value.toLowerCase() === cleanCode.toLowerCase()
       );
       if (opt) picker.value = opt.value;
     }
-    window.MAX_UI?.addAuditLog(`Language switched to ${cleanName} (${cleanCode}).`, 'safe');
+
+    window.MAX_UI?.addAuditLog(`Language synced to ${cleanName} (${cleanCode}).`, 'safe');
     return { name: cleanName, code: cleanCode };
   }
 
@@ -126,12 +130,8 @@
     const clean = String(key || '').trim();
     if (!clean) return false;
     const provider = detectProvider(clean);
-    if (provider === 'nvidia_unsupported') {
-      window.MAX_UI?.addAuditLog('NVIDIA nvapi- keys are blocked by browser CORS.', 'danger');
-      return false;
-    }
+    if (provider === 'nvidia_unsupported') return false;
     safeSet(PRIMARY_KEY_STORAGE, clean);
-    window.MAX_UI?.addAuditLog(`Local fallback key saved (${provider.toUpperCase()}).`, 'safe');
     return true;
   }
 
@@ -157,11 +157,10 @@
       localStorage.removeItem(MODEL_STORAGE);
     } catch (_) {}
     replyCache.clear();
-    window.MAX_UI?.addAuditLog('Local browser keys cleared. Global Cloud Proxy remains active.', 'safe');
   }
 
   function getModel() {
-    return safeGet(MODEL_STORAGE).trim() || (isProxyConfigured() ? 'M.A.X. Global Auto-Cloud' : GROQ_FREE_MODELS[0]);
+    return safeGet(MODEL_STORAGE).trim() || (isProxyConfigured() ? 'M.A.X. Cloud v6.0' : GROQ_FREE_MODELS[0]);
   }
 
   function setModel(modelName) {
@@ -174,15 +173,11 @@
   function getKeySummary() {
     const lang = getLanguage();
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
-    const parts = [
+    return [
       `Mode: ${mood.toUpperCase()}${mood === 'professional' ? ` (${getProTitle()})` : ''}`,
-      `Language: ${lang.name} (${lang.code})`
-    ];
-    if (isProxyConfigured()) parts.push('Global Auto-Proxy + Vision + Cloud DB: ACTIVE');
-    getAllLocalKeys().forEach((k, idx) => {
-      parts.push(`Local #${idx + 1}: ${detectProvider(k).toUpperCase()}`);
-    });
-    return parts.join(' | ');
+      `Language: ${lang.name} (${lang.code})`,
+      isProxyConfigured() ? 'Cloud Proxy + Vision + Geo-RAG: ACTIVE' : 'Local Key Mode'
+    ].join(' | ');
   }
 
   function clearHistory() {
@@ -202,16 +197,12 @@
     }
   }
 
-  function cleanSpokenOutput(raw) {
+  /* Keep rich Markdown intact (# headings, lists, **bold**, `dark highlight pills`, code fences) */
+  function cleanModelOutput(raw) {
     return String(raw || '')
-      .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-      .replace(/```[a-zA-Z]*\n?/g, ' ')
-      .replace(/```/g, ' ')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/^\s*#{1,6}\s+/gm, '')
-      .replace(/`/g, '')
-      .replace(/\s+/g, ' ')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
 
@@ -220,41 +211,44 @@
     const ageRule = window.MAX_AGE_POLICY?.getPromptRule?.() || '';
     const lang = getLanguage();
     const proTitle = getProTitle();
+    const userObj = window.MAX_AUTH?.getUser?.();
+    const userContext = userObj?.name && userObj.name !== 'User' ? `Active user profile name: ${userObj.name}.` : '';
 
-    let personaRule = '';
-    if (mood === 'professional') {
-      personaRule = [
-        'MODE: PROFESSIONAL MODE (Crystal-Clear Executive Assistant).',
-        'Speak with absolute clarity, precision, and polish. Use simple, crystal-clear vocabulary and well-structured short sentences so every single word is easy to hear and understand when spoken aloud.',
-        'Avoid slang, filler words, or robotic phrasing.',
-        `MANDATORY ENDING RULE: You MUST end EVERY SINGLE response respectfully with ", ${proTitle}." (or ", ${proTitle}?" if ending with a question). Never omit "${proTitle}" at the end.`
-      ].join(' ');
-    } else {
-      personaRule = [
-        'MODE: PERSONAL MODE (All-Rounder Friendly Companion).',
-        'Talk like a warm, helpful, smart best friend across all topics—studies, coding, daily life, advice, and casual chat. Keep replies friendly, upbeat, clear, and easy to follow.'
-      ].join(' ');
-    }
+    const personaRule =
+      mood === 'professional'
+        ? `MODE: PROFESSIONAL EXECUTIVE ASSISTANT. Be sharp, articulate, and well-structured. Always address the user respectfully with "${proTitle}" at the end of your response.`
+        : 'MODE: PERSONAL ALL-ROUNDER COMPANION. Be friendly, energetic, clear, and deeply helpful across studies, coding, tech, and daily life.';
 
     let langRule = '';
     if (lang.name.toLowerCase() === 'tenglish') {
-      langRule = 'STRICT LANGUAGE LOCK: Reply ONLY in natural conversational Tenglish (Telugu written in English letters mixed with simple English).';
+      langRule = 'STRICT LANGUAGE LOCK: Write ONLY in natural conversational Tenglish (Telugu in English letters mixed with simple English).';
     } else if (lang.name.toLowerCase() !== 'english') {
-      langRule = `STRICT LANGUAGE LOCK: Reply 100% in ${lang.name} ONLY using its natural native script so Text-to-Speech pronounces it properly. Do NOT switch to English (except programming code syntax when code is explicitly asked, and keep the honorific "${proTitle}" at the end in Professional Mode).`;
+      langRule = `STRICT LANGUAGE LOCK: Reply 100% in ${lang.name} using its native script (except code blocks or exact technical terms).`;
     } else {
-      langRule = 'Reply in clear English. If the user writes in Telugu, Hindi, Tenglish, or any other language, reply naturally in that same language.';
+      langRule = 'Reply in crisp English unless the user explicitly writes in another language.';
     }
 
+    const structureRule = [
+      'FORMATTING & STRUCTURE RULES (MANDATORY — NEVER WRITE ONE GIANT UNSTRUCTURED PARAGRAPH):',
+      '1. For informational, academic, coding, how-to, or analytical questions, deliver a thorough, well-organized answer:',
+      '   - Begin with a clear main heading using `# Main Title`.',
+      '   - Organize subtopics with `## Subheading` sections.',
+      '   - Use numbered lists (`1.`, `2.`, `3.`) for sequential steps or ordered explanations, and bullet points (`-`) for features/details.',
+      '   - CRITICAL HIGHLIGHT RULE: Wrap the single most important takeaway phrase, core rule, command, or key point in inline backticks like `key takeaway here` so the UI renders it as a high-contrast dark highlight pill. Use `**bold**` for secondary labels.',
+      '   - End every explanatory answer with a short, genuinely useful follow-up question under `### Next Step` (e.g., asking if they want code examples, a deeper breakdown, or practice questions).',
+      '2. For simple greetings or 1-line confirmations, reply concisely in 1-2 lines while still highlighting the key phrase in backticks.'
+    ].join('\n');
+
     return [
-      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, a voice-first AI assistant with built-in AI Shield Mode (URL phishing scanner & privacy scrubber), Personal Mode, Professional Mode, Hand Gestures, Image Vision, Offline Docs, Quiz Battle, and World Language support.`,
-      'If a short voice input looks garbled or unclear (e.g., 2 random words from speech recognition), do NOT guess random websites; politely ask the user to repeat clearly in 1 short sentence.',
+      `You are ${window.MAX_CONFIG?.assistantName || 'M.A.X.'}, an autonomous voice, vision, and gesture AI assistant with AI Shield Mode, Hand Gestures, and Live World Location lookup.`,
+      userContext,
       personaRule,
       langRule,
       ageRule,
-      'Reply in 2 to 3 crisp plain spoken sentences without markdown formatting so Text-to-Speech reads cleanly.'
+      structureRule
     ]
       .filter(Boolean)
-      .join(' ');
+      .join('\n\n');
   }
 
   async function callGlobalProxy(userText, imageDataUrl) {
@@ -272,7 +266,7 @@
     ];
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
+    const timeoutId = setTimeout(() => controller.abort(), 28000);
 
     try {
       const res = await fetch(GLOBAL_PROXY_URL, {
@@ -288,12 +282,12 @@
         return { ok: false, status: res.status, error: data.error || `HTTP ${res.status}` };
       }
 
-      const text = cleanSpokenOutput(data.text);
+      const text = cleanModelOutput(data.text);
       if (!text) return { ok: false, status: 500, error: 'Empty cloud reply' };
       return { ok: true, text, usedModel: data.model || 'auto', keySlot: data.keySlot || 1 };
     } catch (err) {
       clearTimeout(timeoutId);
-      const msg = err?.name === 'AbortError' ? 'Timeout (25s)' : err?.message || 'Proxy unreachable';
+      const msg = err?.name === 'AbortError' ? 'Timeout (28s)' : err?.message || 'Proxy unreachable';
       return { ok: false, status: 0, error: msg };
     }
   }
@@ -313,11 +307,11 @@
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey}`
           },
-          body: JSON.stringify({ model, messages, temperature: 0.65, max_tokens: 1024 })
+          body: JSON.stringify({ model, messages, temperature: 0.55, max_tokens: 1400 })
         });
         if (!res.ok) continue;
         const data = await res.json();
-        const text = cleanSpokenOutput(data?.choices?.[0]?.message?.content || '');
+        const text = cleanModelOutput(data?.choices?.[0]?.message?.content || '');
         if (text) return { ok: true, text, usedModel: data?.model || model };
       } catch (_) {}
     }
@@ -331,14 +325,11 @@
     if (!navigator.onLine) {
       return window.MAX_FALLBACK?.getReply(cleanText, 'offline') || 'You are offline.';
     }
-
     if (!hasKey()) {
       return window.MAX_FALLBACK?.getReply(cleanText, 'no_key') || 'Configure Global Proxy URL or API key.';
     }
 
-    // Grab any attached image FIRST (before checking text cache)
     const pendingImg = window.MAX_UI?.consumePendingImage?.() || '';
-
     const mood = window.MAX_UI?.getActiveMood?.() || 'personal';
     const lang = getLanguage();
     const titlePart = mood === 'professional' ? `::${getProTitle()}` : '';
@@ -347,20 +338,19 @@
     if (!pendingImg) {
       const cached = replyCache.get(cacheKey);
       if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
-        window.MAX_UI?.addAuditLog('Instant local cache hit (0 API quota used).', 'safe');
+        window.MAX_UI?.addAuditLog('Instant local cache hit.', 'safe');
         return cached.text;
       }
     }
 
     if (inFlight) {
       return mood === 'professional'
-        ? `Please wait two seconds while I complete your previous request, ${getProTitle()}.`
-        : 'Previous question ki reply vasthundhi bro — 2 seconds aagandi.';
+        ? `Please wait a moment while I complete your previous request, ${getProTitle()}.`
+        : 'Previous answer generate avuthundhi bro — 2 seconds aagandi.';
     }
 
     inFlight = true;
     const orbLabel = document.getElementById('orb-label');
-    const prevLabel = orbLabel ? orbLabel.textContent : '';
     if (orbLabel) orbLabel.textContent = pendingImg ? 'ANALYZING IMAGE...' : 'THINKING...';
     window.MAX_UI?.setState?.('thinking');
 
@@ -405,7 +395,7 @@
     } finally {
       inFlight = false;
       if (orbLabel && /THINKING|ANALYZING/.test(orbLabel.textContent)) {
-        orbLabel.textContent = prevLabel || 'READY';
+        orbLabel.textContent = 'READY';
       }
       if (!window.MAX_VOICE?.isSpeaking?.() && !window.MAX_VOICE_IN?.isActive?.()) {
         window.MAX_UI?.setState?.(window.MAX_SHIELD?.isActive ? 'shield' : 'idle');

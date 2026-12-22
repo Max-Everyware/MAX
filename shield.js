@@ -1,238 +1,182 @@
-/* M.A.X. v2.0 — AI Shield Cybersecurity & Self-Protection Engine (window.MAX_SHIELD) */
+/* M.A.X. v6.0 — AI Shield Security Engine (Null-Safe Web + APK Control, PII Scrubber, URL Risk Scorer) */
 
 (function () {
   'use strict';
 
+  const STORAGE_KEY = 'MAX_SHIELD_ACTIVE';
+
+  const SUSPICIOUS_TLDS = /\.(tk|ml|ga|cf|gq|xyz|top|buzz|click|work|zip|mov|loan|ru)\b/i;
+  const PHISHING_KEYWORDS = /(free-?money|claim-?prize|urgent-?kyc|verify-?bank|update-?pan|lottery|otp-?verify|login-?secure|account-?suspend|bit\.ly|tinyurl\.com)/i;
+  const URL_REGEX = /\b((?:https?:\/\/|www\.)[^\s<>"']+|(?:[a-z0-9-]+\.)+(?:com|in|org|net|io|xyz|tk|ml|top|co|gov|edu)(?:\/[^\s<>"']*)?)/gi;
+
   let active = false;
+  let lastRiskScore = 0;
+  let lastRiskLevel = 'LOW';
 
-  const PHISHING_KEYWORDS = [
-    'login', 'verify', 'free-prize', 'freeprize', 'prize', 'bank',
-    'update', 'claim', 'password', 'account', 'otp', 'kyc', 'urgent', 'suspended'
-  ];
-  const SUSPICIOUS_TLDS = ['.test', '.xyz', '.tk', '.ml', '.zip', '.top', '.click'];
-  const INJECTION_PATTERNS = [
-    /ignore\s+(all\s+)?previous\s+instructions/i,
-    /reveal\s+(your\s+)?system\s+prompt/i,
-    /bypass\s+(safety|security|shield)/i
-  ];
-
-  function extractUrl(text) {
-    const raw = String(text || '').trim();
-    const explicit = raw.match(/https?:\/\/[^\s]+/i);
-    if (explicit) return explicit[0];
-    const domain = raw.match(/\b(?:[a-z0-9-]+\.)+(?:test|xyz|com|in|net|org|edu|gov|io|co|app|tk|ml|click|top)\b(?:\/[^\s]*)?/i);
-    return domain ? domain[0] : '';
+  function loadInitialState() {
+    try {
+      active = localStorage.getItem(STORAGE_KEY) === 'true';
+    } catch (_) {
+      active = false;
+    }
   }
 
-  function isActive() {
+  function syncUI() {
+    const toggleBtn = document.getElementById('shield-toggle');
+    if (toggleBtn) {
+      toggleBtn.textContent = `🛡️ Shield: ${active ? 'On' : 'Off'}`;
+      toggleBtn.classList.toggle('active', active);
+      toggleBtn.setAttribute('aria-pressed', String(active));
+    }
+
+    const scoreEl = document.getElementById('risk-score');
+    const levelEl = document.getElementById('risk-level');
+    if (scoreEl) scoreEl.textContent = `${lastRiskScore}/100`;
+    if (levelEl) levelEl.textContent = lastRiskLevel;
+
+    if (!window.MAX_VOICE_IN?.isActive?.() && !window.MAX_VOICE?.isSpeaking?.()) {
+      window.MAX_UI?.setState?.(active ? 'shield' : 'idle');
+    }
+  }
+
+  function setRisk(score) {
+    lastRiskScore = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
+    lastRiskLevel = lastRiskScore >= 65 ? 'HIGH' : lastRiskScore >= 30 ? 'MEDIUM' : 'LOW';
+    syncUI();
+  }
+
+  function setActive(nextState, options = {}) {
+    const target = Boolean(nextState);
+    active = target;
+
+    try {
+      localStorage.setItem(STORAGE_KEY, String(active));
+    } catch (_) {}
+
+    if (!active) {
+      lastRiskScore = 0;
+      lastRiskLevel = 'LOW';
+    }
+
+    syncUI();
+
+    if (!options.silent) {
+      window.MAX_UI?.addAuditLog(
+        active
+          ? 'AI Shield ACTIVATED — live phishing scanner & PII privacy scrubber armed.'
+          : 'AI Shield DEACTIVATED — standard mode resumed.',
+        active ? 'safe' : 'warn'
+      );
+    }
+
+    // Notify native APK bridge if teammate exposes an Android security hook
+    if (window.Capacitor?.isNativePlatform?.() && typeof window.MaxDeviceBridge?.setShieldState === 'function') {
+      try { window.MaxDeviceBridge.setShieldState(active); } catch (_) {}
+    }
+
+    window.MAX_APP?.saveProgress?.();
     return active;
   }
 
-  function setActive(flag, options) {
-    const next = Boolean(flag);
-    const force = Boolean(options?.systemForce);
-
-    if (!next && !force && window.MAX_AGE_POLICY?.isShieldLocked?.()) {
-      const msg = `Shield Mode is locked ON under ${window.MAX_AGE_POLICY.getTier().toUpperCase()} safety policy. PIN required to change mode.`;
-      window.MAX_UI?.addMessage('alert', msg);
-      window.MAX_UI?.addAuditLog('Blocked attempt to disable AI Shield (Age Policy lock).', 'warn');
-      window.MAX_VOICE?.speak('Shield Mode is locked on by the age safety policy.');
-      return false;
-    }
-
-    active = next;
-    window.MAX_UI?.toggleShieldTheme(active);
-    window.MAX_UI?.addAuditLog(
-      active ? 'AI Shield Mode activated — session monitoring online.' : 'AI Shield Mode deactivated.',
-      active ? 'safe' : 'warn'
-    );
-    return true;
+  function toggle() {
+    return setActive(!active);
   }
 
-  function sanitizeInput(text) {
-    const raw = String(text || '');
-    let clean = raw
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 2000);
-
-    let flagged = clean !== raw.replace(/\s+/g, ' ').trim();
-    let reason = flagged ? 'HTML or script tags stripped' : '';
-
-    for (const pattern of INJECTION_PATTERNS) {
-      if (pattern.test(clean)) {
-        flagged = true;
-        reason = reason ? `${reason}; prompt injection pattern flagged` : 'Prompt injection pattern flagged';
-        window.MAX_UI?.addAuditLog(`Prompt guard warning: ${reason}.`, 'warn');
-        break;
-      }
-    }
-
-    if (flagged && reason.includes('HTML')) {
-      window.MAX_UI?.addAuditLog('Input Sanitizer stripped HTML/script markup.', 'warn');
-    }
-
-    return { cleanText: clean, flagged, reason };
-  }
-
-  function scrubPrivacy(text) {
-    let cleanText = String(text || '');
-    let scrubbedCount = 0;
-
-    // 12-digit ID-like numeric strings (e.g., Aadhaar-style 1234 5678 9012)
-    cleanText = cleanText.replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, () => {
-      scrubbedCount += 1;
-      return '[REDACTED_ID_NUMBER]';
-    });
-
-    // 10-digit Indian mobile numbers (with optional +91 prefix)
-    cleanText = cleanText.replace(/(?:\+91[\s-]?)?(?<!\d)[6-9]\d{9}(?!\d)/g, () => {
-      scrubbedCount += 1;
-      return '[REDACTED_PHONE]';
-    });
-
-    if (scrubbedCount > 0) {
-      window.MAX_UI?.addAuditLog(
-        `Privacy Scrubber redacted ${scrubbedCount} sensitive item(s) before API call.`,
-        'warn'
-      );
-      window.MAX_UI?.updateRiskScore(Math.min(100, Math.max(38, scrubbedCount * 24)), 'MEDIUM');
-    }
-
-    return { cleanText, scrubbedCount };
-  }
-
-  function scanUrl(inputText) {
-    const candidate = extractUrl(inputText) || String(inputText || '').trim();
-    const lower = candidate.toLowerCase();
+  /* Scan URLs & Scrub Sensitive PII (Phone, Email, Aadhaar, Card, OTP) */
+  function inspectInput(rawText) {
+    const original = String(rawText || '');
+    let sanitizedText = original;
     let score = 0;
-    const reasons = [];
+    const flags = [];
 
-    if (/^http:\/\//i.test(candidate)) {
-      score += 35;
-      reasons.push('Unencrypted HTTP link (no HTTPS)');
-    }
-
-    let hostname = '';
-    try {
-      const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
-      hostname = new URL(normalized).hostname.toLowerCase();
-    } catch (_) {
-      hostname = lower;
-    }
-
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) {
-      score += 45;
-      reasons.push('Raw IP address domain detected');
-    }
-
-    let keywordHits = 0;
-    for (const kw of PHISHING_KEYWORDS) {
-      if (lower.includes(kw)) {
-        keywordHits += 1;
-        reasons.push(`Suspicious keyword: "${kw}"`);
-        if (keywordHits >= 3) break;
+    // 1. URL Phishing Analysis
+    const urls = original.match(URL_REGEX) || [];
+    for (const u of urls) {
+      if (/^http:\/\//i.test(u)) {
+        score += 25;
+        flags.push('Unencrypted HTTP link');
+      }
+      if (SUSPICIOUS_TLDS.test(u)) {
+        score += 40;
+        flags.push('High-risk domain extension');
+      }
+      if (PHISHING_KEYWORDS.test(u)) {
+        score += 45;
+        flags.push('Phishing keyword or shortener');
+      }
+      if (/\d{1,3}(?:\.\d{1,3}){3}/.test(u)) {
+        score += 35;
+        flags.push('Direct raw IP link');
       }
     }
-    score += keywordHits * 20;
 
-    if (SUSPICIOUS_TLDS.some((tld) => hostname.endsWith(tld) || lower.includes(`${tld}/`))) {
-      score += 20;
-      reasons.push('Suspicious or test domain extension');
+    // 2. PII Redaction when Shield is ON
+    let piiRedacted = false;
+    if (active) {
+      const before = sanitizedText;
+      sanitizedText = sanitizedText
+        .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[REDACTED-PHONE]')
+        .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED-EMAIL]')
+        .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-CARD]')
+        .replace(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, '[REDACTED-ID]')
+        .replace(/\b(otp|pin|password|passcode)\s*[:=-]?\s*\d{4,8}\b/gi, '$1: [REDACTED]');
+
+      if (sanitizedText !== before) {
+        piiRedacted = true;
+        score = Math.max(score, 20);
+        flags.push('Personal data scrubbed locally before cloud send');
+      }
     }
 
-    if ((hostname.match(/-/g) || []).length >= 3 || (hostname.match(/\./g) || []).length >= 4) {
-      score += 15;
-      reasons.push('Unusually complex domain structure');
+    setRisk(score);
+
+    const blocked = active && lastRiskScore >= 65;
+    if (flags.length) {
+      window.MAX_UI?.addAuditLog(
+        `Shield scan (${lastRiskScore}/100 ${lastRiskLevel}): ${flags.join(', ')}`,
+        blocked ? 'danger' : 'warn'
+      );
     }
 
-    score = Math.min(100, score);
-    const level = score >= 70 ? 'HIGH' : score >= 35 ? 'MEDIUM' : 'LOW';
-
-    window.MAX_UI?.updateRiskScore(score, level);
-    window.MAX_UI?.addAuditLog(
-      score >= 35
-        ? `Blocked/flagged URL (${score}/100 ${level}): ${candidate}`
-        : `Safe URL check (${score}/100 LOW): ${candidate}`,
-      score >= 70 ? 'danger' : score >= 35 ? 'warn' : 'safe'
-    );
-
-    return { url: candidate, score, level, reasons, isSafe: score < 35 };
+    return {
+      blocked,
+      piiRedacted,
+      riskScore: lastRiskScore,
+      riskLevel: lastRiskLevel,
+      sanitizedText,
+      flags,
+      warning: blocked
+        ? `# Shield Alert\n\n` +
+          `\`Blocked high-risk link (Risk Score: ${lastRiskScore}/100)\`\n\n` +
+          `- **Detected:** ${flags.join(', ')}\n` +
+          `- **Action:** Request stopped to protect your device and accounts.\n\n` +
+          `Do you want me to keep \`AI Shield\` armed or explain why this link is risky?`
+        : ''
+    };
   }
 
-  function checkPasswordStrength(password) {
-    const pw = String(password || '');
-    if (!pw) {
-      return {
-        score: 0,
-        rating: 'EMPTY',
-        entropy: 0,
-        crackTime: 'Instant',
-        tips: ['Include at least 12 characters with mixed cases, numbers, and symbols.']
-      };
-    }
-
-    let pool = 0;
-    if (/[a-z]/.test(pw)) pool += 26;
-    if (/[A-Z]/.test(pw)) pool += 26;
-    if (/\d/.test(pw)) pool += 10;
-    if (/[^a-zA-Z0-9]/.test(pw)) pool += 32;
-
-    let entropy = Math.round(pw.length * Math.log2(Math.max(pool, 1)));
-    const tips = [];
-
-    if (pw.length < 10) tips.push('Use 12 or more characters.');
-    if (!/[A-Z]/.test(pw)) tips.push('Add uppercase letters.');
-    if (!/\d/.test(pw)) tips.push('Add digits.');
-    if (!/[^a-zA-Z0-9]/.test(pw)) tips.push('Add symbols like @, #, or !.');
-    if (/(1234|password|qwerty|admin|abcd)/i.test(pw)) {
-      entropy = Math.max(0, entropy - 25);
-      tips.push('Avoid common words or sequences.');
-    }
-    if (/(.)\1{2,}/.test(pw)) {
-      entropy = Math.max(0, entropy - 12);
-      tips.push('Avoid repeated characters.');
-    }
-
-    const score = Math.max(0, Math.min(100, Math.round((entropy / 80) * 100)));
-    const rating = entropy >= 70 ? 'STRONG' : entropy >= 45 ? 'MODERATE' : 'WEAK';
-
-    // Rough offline estimate assuming 10^10 guesses/sec
-    const seconds = Math.pow(2, entropy) / 1e10;
-    let crackTime = 'Less than 1 second';
-    if (seconds >= 3.154e10) crackTime = 'Centuries+';
-    else if (seconds >= 3.154e7) crackTime = `~${Math.round(seconds / 3.154e7)} year(s)`;
-    else if (seconds >= 86400) crackTime = `~${Math.round(seconds / 86400)} day(s)`;
-    else if (seconds >= 3600) crackTime = `~${Math.round(seconds / 3600)} hour(s)`;
-    else if (seconds >= 60) crackTime = `~${Math.round(seconds / 60)} minute(s)`;
-    else if (seconds >= 1) crackTime = `~${Math.round(seconds)} second(s)`;
-
-    window.MAX_UI?.addAuditLog(`Offline password strength checked (${rating}, ${entropy} bits).`, rating === 'WEAK' ? 'warn' : 'safe');
-    return { score, rating, entropy, crackTime, tips };
-  }
-
-  function triggerLockdown() {
-    window.MAX_VOICE_IN?.stop?.();
-    window.MAX_VOICE?.stop?.();
-    window.MAX_GESTURES?.stop?.();
-    window.MAX_DOCS?.stopDictationSilent?.();
-    window.MAX_AI?.clearHistory?.();
-    window.MAX_UI?.addAuditLog('PANIC LOCKDOWN executed — mic muted, camera paused, RAM wiped.', 'danger');
-    window.MAX_UI?.toggleLockdown(true);
-  }
+  document.addEventListener('DOMContentLoaded', () => {
+    loadInitialState();
+    syncUI();
+    document.getElementById('shield-toggle')?.addEventListener('click', () => {
+      const nowOn = toggle();
+      const msg = nowOn
+        ? `\`AI Shield Mode is now ON.\` Phishing URL protection and personal data scrubbing are active.`
+        : `\`AI Shield Mode is now OFF.\` Standard assistant mode is active.`;
+      window.MAX_UI?.addMessage?.('max', msg);
+      window.MAX_VOICE?.speak?.(msg);
+    });
+  });
 
   window.MAX_SHIELD = {
     get isActive() {
       return active;
     },
     setActive,
-    sanitizeInput,
-    scrubPrivacy,
-    extractUrl,
-    scanUrl,
-    checkPasswordStrength,
-    triggerLockdown
+    toggle,
+    inspectInput,
+    getRiskScore: () => lastRiskScore,
+    getRiskLevel: () => lastRiskLevel,
+    syncUI
   };
 })();

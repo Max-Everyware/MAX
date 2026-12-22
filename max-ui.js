@@ -1,18 +1,150 @@
-/* M.A.X. v3.0 — Gemini UI Controller (Sidebar Multi-Chat History + Image Upload + Blue Edge Glow + "MAX" Wake Word) */
+/* M.A.X. v6.0 — Structured Markdown UI + Dark Highlight Pills + Self-Healing "MAX" Wake + 4K Low-Mem Controller */
 
 (function () {
   'use strict';
 
   const SESSIONS_KEY = 'MAX_CHAT_SESSIONS_V1';
   const ACTIVE_SESSION_KEY = 'MAX_ACTIVE_SESSION_ID';
+  const THEME_KEY = 'MAX_THEME_V6';
+  const isNativeAPK = Boolean(window.Capacitor?.isNativePlatform?.());
+
+  // Non-blocking teammate Auth & Profile extension contract (Tasks #1, #2, #4)
+  window.MAX_AUTH = window.MAX_AUTH || {
+    getUser: () => ({
+      id: localStorage.getItem('MAX_SYNC_USER_ID') || 'default',
+      name: 'User',
+      email: ''
+    }),
+    isAuthenticated: () => false
+  };
 
   let sessions = [];
   let activeSessionId = '';
   let pendingImageDataUrl = '';
   let pendingImageThumb = '';
+
   let wakeActive = false;
   let wakeRec = null;
+  let wakeRestartTimer = null;
+  let wakeWatchdogTimer = null;
+  let wakeTriggeredLock = false;
 
+  const WAKE_REGEX = /\b(?:hey\s+|eh\s+|hi\s+|ok\s+|okay\s+|oye\s+|a\s+)?(?:max|macs|marks|mag|macks|మాక్స్|मैक्स)\b/i;
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatInlineMarkdown(escapedLine) {
+    return escapedLine
+      .replace(/`([^`]+)`/g, '<code class="max-highlight-pill">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  }
+
+  /* XSS-Safe Structured Markdown Renderer (Headings, Ordered/Bullet Lists, Code Blocks, Dark Highlight Pills) */
+  function renderStructuredMarkdown(rawText) {
+    const src = String(rawText || '').replace(/\r\n/g, '\n');
+    const codeBlocks = [];
+
+    // 1. Extract fenced code blocks safely before escaping
+    const withPlaceholders = src.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      const safeLang = escapeHtml(lang || 'code');
+      const safeCode = escapeHtml(String(code || '').trimEnd());
+      codeBlocks.push(
+        `<div class="max-code-block">` +
+          `<div class="max-code-head"><span>${safeLang}</span><button type="button" class="max-code-copy">Copy</button></div>` +
+          `<pre><code>${safeCode}</code></pre>` +
+        `</div>`
+      );
+      return `\n@@MAX_CODE_BLOCK_${idx}@@\n`;
+    });
+
+    const lines = withPlaceholders.split('\n');
+    const out = [];
+    let listType = ''; // 'ol' | 'ul' | ''
+
+    const closeList = () => {
+      if (listType) {
+        out.push(`</${listType}>`);
+        listType = '';
+      }
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+
+      const codeMatch = trimmed.match(/^@@MAX_CODE_BLOCK_(\d+)@@$/);
+      if (codeMatch) {
+        closeList();
+        out.push(codeBlocks[Number(codeMatch[1])] || '');
+        continue;
+      }
+
+      if (/^#{1}\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h1 class="max-h1">${formatInlineMarkdown(escapeHtml(trimmed.replace(/^#\s+/, '')))}</h1>`);
+        continue;
+      }
+      if (/^#{2}\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h2 class="max-h2">${formatInlineMarkdown(escapeHtml(trimmed.replace(/^##\s+/, '')))}</h2>`);
+        continue;
+      }
+      if (/^#{3,6}\s+/.test(trimmed)) {
+        closeList();
+        out.push(`<h3 class="max-h3">${formatInlineMarkdown(escapeHtml(trimmed.replace(/^#{3,6}\s+/, '')))}</h3>`);
+        continue;
+      }
+      if (/^---+$/.test(trimmed)) {
+        closeList();
+        out.push('<hr class="max-hr" />');
+        continue;
+      }
+
+      const olMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+      if (olMatch) {
+        if (listType !== 'ol') {
+          closeList();
+          out.push('<ol class="max-ol">');
+          listType = 'ol';
+        }
+        out.push(`<li>${formatInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+        continue;
+      }
+
+      const ulMatch = trimmed.match(/^[-*•]\s+(.*)$/);
+      if (ulMatch) {
+        if (listType !== 'ul') {
+          closeList();
+          out.push('<ul class="max-ul">');
+          listType = 'ul';
+        }
+        out.push(`<li>${formatInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+        continue;
+      }
+
+      closeList();
+      out.push(`<p class="max-p">${formatInlineMarkdown(escapeHtml(trimmed))}</p>`);
+    }
+
+    closeList();
+    return out.join('');
+  }
+
+  /* ---- Multi-Session Chat History ---- */
   function loadSessions() {
     try {
       const raw = JSON.parse(localStorage.getItem(SESSIONS_KEY) || '[]');
@@ -60,7 +192,7 @@
     const s = getActiveSession();
     const hist = (s.messages || [])
       .filter((m) => m.sender === 'user' || m.sender === 'max')
-      .slice(-8)
+      .slice(-10)
       .map((m) => ({ role: m.sender === 'user' ? 'user' : 'assistant', text: m.text }));
     window.MAX_AI?.setHistory?.(hist);
     renderActiveChat();
@@ -138,7 +270,13 @@
     }
 
     const body = document.createElement('div');
-    body.textContent = String(text || '');
+    if (sender === 'user') {
+      body.className = 'msg-user-text';
+      body.textContent = String(text || '');
+    } else {
+      body.className = 'msg-rich-body';
+      body.innerHTML = renderStructuredMarkdown(text);
+    }
     bubble.appendChild(body);
 
     row.appendChild(bubble);
@@ -162,6 +300,20 @@
 
     if (hero) hero.classList.add('hidden');
     session.messages.forEach((m) => appendBubbleDOM(m.sender, m.text, m.imageThumb));
+  }
+
+  function hydrateMessages(messagesArray) {
+    if (!Array.isArray(messagesArray)) return;
+    const session = getActiveSession();
+    if (!session) return;
+    session.messages = messagesArray.map((m) => ({
+      sender: m.sender === 'user' || m.role === 'user' ? 'user' : (m.sender || 'max'),
+      text: String(m.text || m.content || ''),
+      imageThumb: m.imageThumb || ''
+    }));
+    saveSessions();
+    renderActiveChat();
+    renderHistorySidebar();
   }
 
   function addMessage(sender, text) {
@@ -204,10 +356,13 @@
     if (label && state === 'idle') label.textContent = 'READY';
     if (label && state === 'speaking') label.textContent = 'SPEAKING';
 
-    // Pause wake-word while recording or speaking; auto-resume on idle
-    if (wakeActive) {
-      if (state === 'idle' || state === 'shield') startWakeListener();
-      else pauseWakeListener();
+    // Clean wake-word handoff on state transitions
+    if (wakeActive && !isNativeAPK) {
+      if (state === 'idle' || state === 'shield') {
+        scheduleWakeRestart(400);
+      } else {
+        pauseWakeForMic();
+      }
     }
   }
 
@@ -222,7 +377,7 @@
     while (box.children.length > 40) box.lastChild.remove();
   }
 
-  /* ---- Image Upload + Fast Compression (Max 1024px JPEG) ---- */
+  /* ---- Image Upload + Fast Compression ---- */
   function clearPendingImage() {
     pendingImageDataUrl = '';
     pendingImageThumb = '';
@@ -249,8 +404,7 @@
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
 
         pendingImageDataUrl = canvas.toDataURL('image/jpeg', 0.82);
         pendingImageThumb = pendingImageDataUrl;
@@ -268,7 +422,7 @@
     reader.readAsDataURL(file);
   }
 
-  /* ---- Soft Wake Chime (Web Audio API — Zero External File Needed) ---- */
+  /* ---- Two-Tone Web Audio Wake Chime ---- */
   function playWakeChime() {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -277,28 +431,51 @@
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+      osc.frequency.exponentialRampToValueAtTime(987.77, ctx.currentTime + 0.14);
       gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.26);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
-      osc.stop(ctx.currentTime + 0.25);
+      osc.stop(ctx.currentTime + 0.28);
     } catch (_) {}
   }
 
-  /* ---- Hands-Free "MAX" Wake-Word Listener (Lights up Blue Edge Glow!) ---- */
-  function pauseWakeListener() {
+  /* ---- Self-Healing "MAX" Wake-Up Mode (Web + APK Bridge) ---- */
+  function pauseWakeForMic() {
+    if (wakeRestartTimer) {
+      clearTimeout(wakeRestartTimer);
+      wakeRestartTimer = null;
+    }
     if (wakeRec) {
-      try { wakeRec.onend = null; wakeRec.abort(); } catch (_) {}
+      try {
+        wakeRec.onend = null;
+        wakeRec.onerror = null;
+        wakeRec.abort();
+      } catch (_) {}
       wakeRec = null;
     }
   }
 
-  function startWakeListener() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec || !wakeActive || wakeRec) return;
+  function scheduleWakeRestart(delayMs = 350) {
+    if (!wakeActive || wakeRec || wakeTriggeredLock) return;
     if (window.MAX_VOICE_IN?.isActive?.() || window.MAX_VOICE?.isSpeaking?.()) return;
+    if (wakeRestartTimer) clearTimeout(wakeRestartTimer);
+    wakeRestartTimer = setTimeout(() => {
+      wakeRestartTimer = null;
+      startWakeListener();
+    }, delayMs);
+  }
+
+  function startWakeListener() {
+    if (!wakeActive || wakeRec || wakeTriggeredLock) return;
+    if (window.MAX_VOICE_IN?.isActive?.() || window.MAX_VOICE?.isSpeaking?.()) return;
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      addAuditLog('Browser SpeechRecognition unavailable for wake mode.', 'warn');
+      return;
+    }
 
     const rec = new SpeechRec();
     rec.lang = 'en-IN';
@@ -308,26 +485,63 @@
 
     rec.onresult = (e) => {
       for (let i = e.resultIndex; i < e.results.length; i += 1) {
-        const heard = (e.results[i][0]?.transcript || '').toLowerCase();
-        if (/\b(?:max|macs|marks|మాక్స్)\b/.test(heard)) {
-          pauseWakeListener();
+        const heard = String(e.results[i][0]?.transcript || '').trim();
+        if (WAKE_REGEX.test(heard)) {
+          wakeTriggeredLock = true;
+          pauseWakeForMic();
           playWakeChime();
           setState('listening');
-          addAuditLog('Wake word "MAX" detected!', 'safe');
-          setTimeout(() => window.MAX_VOICE_IN?.start?.(), 150);
+          addAuditLog(`Wake trigger detected ("${heard}")`, 'safe');
+
+          // Release hardware mic cleanly (180ms) before opening HD recorder
+          setTimeout(() => {
+            wakeTriggeredLock = false;
+            window.MAX_VOICE_IN?.start?.();
+          }, 180);
           break;
         }
       }
     };
-    rec.onerror = () => { wakeRec = null; };
-    rec.onend = () => {
+
+    rec.onerror = (err) => {
+      const code = err?.error || '';
       wakeRec = null;
-      if (wakeActive && !window.MAX_VOICE_IN?.isActive?.() && !window.MAX_VOICE?.isSpeaking?.()) {
-        setTimeout(startWakeListener, 600);
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        addAuditLog('Wake-word mic permission denied.', 'danger');
+        toggleWakeWord(false);
+        return;
       }
+      if (wakeActive) scheduleWakeRestart(500);
     };
 
-    try { rec.start(); } catch (_) { wakeRec = null; }
+    rec.onend = () => {
+      wakeRec = null;
+      if (wakeActive && !wakeTriggeredLock) scheduleWakeRestart(350);
+    };
+
+    try {
+      rec.start();
+    } catch (_) {
+      wakeRec = null;
+      if (wakeActive) scheduleWakeRestart(800);
+    }
+  }
+
+  function startWakeWatchdog() {
+    if (wakeWatchdogTimer) clearInterval(wakeWatchdogTimer);
+    wakeWatchdogTimer = setInterval(() => {
+      if (!wakeActive || isNativeAPK || document.hidden) return;
+      if (!wakeRec && !wakeTriggeredLock && !window.MAX_VOICE_IN?.isActive?.() && !window.MAX_VOICE?.isSpeaking?.()) {
+        startWakeListener();
+      }
+    }, 5000);
+  }
+
+  function stopWakeWatchdog() {
+    if (wakeWatchdogTimer) {
+      clearInterval(wakeWatchdogTimer);
+      wakeWatchdogTimer = null;
+    }
   }
 
   function toggleWakeWord(forceState) {
@@ -337,19 +551,86 @@
       btn.textContent = `🎙️ "MAX" Wake: ${wakeActive ? 'On' : 'Off'}`;
       btn.classList.toggle('active', wakeActive);
     }
+
+    // Native APK wake bridge if teammate exposes Android ForegroundService hook
+    if (isNativeAPK && typeof window.MaxDeviceBridge?.setWakeWordEnabled === 'function') {
+      try { window.MaxDeviceBridge.setWakeWordEnabled(wakeActive); } catch (_) {}
+      addAuditLog(`Native APK "MAX" Wake ${wakeActive ? 'ENABLED' : 'PAUSED'}.`, 'safe');
+      return wakeActive;
+    }
+
     if (wakeActive) {
       startWakeListener();
-      addAuditLog('Hands-free "MAX" wake listener enabled.', 'safe');
+      startWakeWatchdog();
+      addAuditLog('"MAX" Wake Mode ON — say "Hey MAX" or "Eh MAX".', 'safe');
     } else {
-      pauseWakeListener();
-      addAuditLog('"MAX" wake listener paused.', 'safe');
+      pauseWakeForMic();
+      stopWakeWatchdog();
+      addAuditLog('"MAX" Wake Mode OFF.', 'warn');
+    }
+    return wakeActive;
+  }
+
+  /* ---- Theme Switcher (Warm Cream Fluid Glass <-> Deep Ocean Dark Glass) ---- */
+  function applyTheme(themeName) {
+    const isDark = themeName === 'dark';
+    document.body.classList.toggle('theme-dark', isDark);
+    try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'cream'); } catch (_) {}
+    const btn = document.getElementById('theme-toggle-btn');
+    if (btn) {
+      btn.textContent = isDark ? '☀️' : '🌙';
+      btn.title = isDark ? 'Switch to Warm Cream Fluid Glass' : 'Switch to Deep Ocean Dark Glass';
+    }
+  }
+
+  /* ---- Backward-Compatibility Shims for Teammate / Legacy 1,286-line app.js ---- */
+  function attachCompatShims() {
+    if (window.MAX_SHIELD) {
+      if (!window.MAX_SHIELD.activate) window.MAX_SHIELD.activate = () => window.MAX_SHIELD.setActive(true);
+      if (!window.MAX_SHIELD.deactivate) window.MAX_SHIELD.deactivate = () => window.MAX_SHIELD.setActive(false);
+      if (!window.MAX_SHIELD.enable) window.MAX_SHIELD.enable = () => window.MAX_SHIELD.setActive(true);
+      if (!window.MAX_SHIELD.disable) window.MAX_SHIELD.disable = () => window.MAX_SHIELD.setActive(false);
+      if (!window.MAX_SHIELD.scan) window.MAX_SHIELD.scan = (t) => window.MAX_SHIELD.inspectInput(t);
+      if (!window.MAX_SHIELD.scanUrl) window.MAX_SHIELD.scanUrl = (t) => window.MAX_SHIELD.inspectInput(t);
+      if (!window.MAX_SHIELD.analyze) window.MAX_SHIELD.analyze = (t) => window.MAX_SHIELD.inspectInput(t);
+      if (!window.MAX_SHIELD.scrub) window.MAX_SHIELD.scrub = (t) => window.MAX_SHIELD.inspectInput(t).sanitizedText;
+    }
+    if (window.MAX_VOICE) {
+      if (!window.MAX_VOICE.setLanguage) window.MAX_VOICE.setLanguage = (c) => window.MAX_VOICE.setLang(c);
+      if (!window.MAX_VOICE.unlock) window.MAX_VOICE.unlock = () => {};
     }
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    attachCompatShims();
     loadSessions();
     renderActiveChat();
     renderHistorySidebar();
+
+    // Load saved theme (default: Warm Cream Fluid Glass)
+    const savedTheme = localStorage.getItem(THEME_KEY) || 'cream';
+    applyTheme(savedTheme);
+    document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+      const next = document.body.classList.contains('theme-dark') ? 'cream' : 'dark';
+      applyTheme(next);
+    });
+
+    // Low-Memory 4K GPU Saver: pause live background animations when tab/APK is hidden
+    document.addEventListener('visibilitychange', () => {
+      document.body.classList.toggle('bg-paused', document.hidden);
+    });
+
+    // Delegated Copy button for structured code blocks
+    document.getElementById('chat-log')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.max-code-copy');
+      if (!btn) return;
+      const codeEl = btn.closest('.max-code-block')?.querySelector('code');
+      if (!codeEl) return;
+      navigator.clipboard?.writeText(codeEl.textContent || '').then(() => {
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      }).catch(() => {});
+    });
 
     const sidebar = document.getElementById('sidebar');
     document.getElementById('sidebar-toggle-btn')?.addEventListener('click', () => {
@@ -380,14 +661,14 @@
     fileInput?.addEventListener('change', (e) => handleImageSelected(e.target.files?.[0]));
     document.getElementById('image-preview-remove')?.addEventListener('click', clearPendingImage);
 
-    // Allow sending image even if text input is empty
+    // Allow sending attached image with empty text box
     const sendBtn = document.getElementById('send-btn');
     const manualInput = document.getElementById('manual-input');
     sendBtn?.addEventListener(
       'click',
       () => {
         if (pendingImageDataUrl && manualInput && !manualInput.value.trim()) {
-          manualInput.value = 'Describe and explain this image clearly.';
+          manualInput.value = 'Describe and explain this image in a structured format.';
         }
       },
       true
@@ -396,7 +677,7 @@
       'keydown',
       (e) => {
         if (e.key === 'Enter' && pendingImageDataUrl && !manualInput.value.trim()) {
-          manualInput.value = 'Describe and explain this image clearly.';
+          manualInput.value = 'Describe and explain this image in a structured format.';
         }
       },
       true
@@ -423,8 +704,12 @@
     setState,
     addAuditLog,
     createNewSession,
+    hydrateMessages,
+    renderStructuredMarkdown,
     hasPendingImage: () => Boolean(pendingImageDataUrl),
     consumePendingImage,
-    toggleWakeWord
+    toggleWakeWord,
+    pauseWakeForMic,
+    applyTheme
   });
 })();

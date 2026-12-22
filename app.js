@@ -946,16 +946,99 @@
     const item = quizState.items[quizState.index];
     say(`Question ${quizState.index + 1} of ${quizState.items.length}: ${item.q} ${item.options.join(', ')}`);
   }
+/* ---- M.A.X. v6.0 Priority Voice/Chat Interceptor ---- */
+  const LANG_MAP_V6 = [
+    { name: 'English', code: 'en-IN', re: /\b(english|inglish|eng)\b/i, reply: '`Language switched to English.` How can I help you?' },
+    { name: 'Telugu', code: 'te-IN', re: /(\b(telugu|telgu|tel)\b|తెలుగు)/i, reply: '`భాష తెలుగులోకి మార్చబడింది.` ఇప్పుడు మీరు ఏమైనా అడగవచ్చు!' },
+    { name: 'Tenglish', code: 'tenglish', re: /\b(tenglish|tinglish)\b/i, reply: '`Language Tenglish loki change aindhi bro!` Cheppu em help kavali?' },
+    { name: 'Hindi', code: 'hi-IN', re: /(\b(hindi|hindhi|hin)\b|हिंदी|हिन्दी)/i, reply: '`भाषा हिंदी में बदल दी गई है।` बताइए, मैं आपकी क्या मदद कर सकता हूँ?' },
+    { name: 'Tamil', code: 'ta-IN', re: /(\b(tamil|tamizh)\b|தமிழ்)/i, reply: '`மொழி தமிழுக்கு மாற்றப்பட்டது.` உங்களுக்கு எப்படி உதவலாம்?' },
+    { name: 'Kannada', code: 'kn-IN', re: /(\b(kannada|kanada)\b|ಕನ್ನಡ)/i, reply: '`ಭಾಷೆ ಕನ್ನಡಕ್ಕೆ ಬದಲಾಗಿದೆ.` ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?' },
+    { name: 'Malayalam', code: 'ml-IN', re: /(\b(malayalam)\b|മലയാളം)/i, reply: '`ഭാഷ മലയാളത്തിലേക്ക് മാറ്റി.` ഞാൻ എങ്ങനെ സഹായിക്കാം?' },
+    { name: 'Marathi', code: 'mr-IN', re: /(\b(marathi)\b|मराठी)/i, reply: '`भाषा मराठीत बदलली आहे.` मी तुम्हाला कशी मदत करू शकतो?' },
+    { name: 'Bengali', code: 'bn-IN', re: /(\b(bengali|bangla)\b|বাংলা)/i, reply: '`ভাষা বাংলায় পরিবর্তন করা হয়েছে।` আমি আপনাকে কীভাবে সাহায্য করতে পারি?' },
+    { name: 'Spanish', code: 'es-ES', re: /\b(spanish|espanol)\b/i, reply: '`Idioma cambiado a español.` ¿En qué puedo ayudarte?' },
+    { name: 'French', code: 'fr-FR', re: /\b(french|francais)\b/i, reply: '`Langue changée en français.` Comment puis-je vous aider ?' },
+    { name: 'German', code: 'de-DE', re: /\b(german|deutsch)\b/i, reply: '`Sprache auf Deutsch umgestellt.` Wie kann ich helfen?' },
+    { name: 'Japanese', code: 'ja-JP', re: /\b(japanese)\b/i, reply: '`言語を日本語に変更しました。` ご用件をどうぞ。' },
+    { name: 'Korean', code: 'ko-KR', re: /\b(korean)\b/i, reply: '`언어가 한국어로 변경되었습니다.` 무엇을 도와드릴까요?' }
+  ];
 
+  function handlePriorityCommandsV6(rawText) {
+    const clean = String(rawText || '').replace(/[?!.,'"]+$/g, '').trim();
+    if (!clean) return false;
+
+    // 1. Bulletproof Shield Mode Voice/Chat ON & OFF
+    const hasShieldWord = /(\b(shield|sheild|shild|security\s*mode|safe\s*mode)\b|షీల్డ్|शील्ड)/i.test(clean);
+    if (hasShieldWord) {
+      const turnOff = /(\b(off|deactivate|disable|stop|close|aapey|teesesey|band)\b|ఆఫ్|बंद)/i.test(clean);
+      const turnOn = /(\b(on|activate|enable|start|open|chey|pettu|chalu)\b|ఆన్|चालू)/i.test(clean);
+      if (turnOff || turnOn) {
+        const nextState = !turnOff;
+        window.MAX_UI?.addMessage?.('user', clean);
+        window.MAX_SHIELD?.setActive?.(nextState);
+        const msg = nextState
+          ? `# AI Shield Active\n\n\`AI Shield Mode is now ON.\` Live phishing link blocking and personal data scrubbing are armed.`
+          : `# AI Shield Standby\n\n\`AI Shield Mode is now OFF.\` Standard assistant mode is active.`;
+        window.MAX_UI?.addMessage?.('max', msg);
+        window.MAX_VOICE?.speak?.(msg);
+        return true;
+      }
+    }
+
+    // 2. Universal Cross-Language Switch
+    const hasLangIntent = /(\b(change|switch|set|convert|talk|speak|reply|use|marpu|marchu|badlo|matladu|bolo|language|lang|lag|bhasha)\b|భాష|भाषा|లో\s*మాట్లాడు|में\s*बोलो)/i.test(clean);
+    if (hasLangIntent && clean.length <= 70) {
+      for (const item of LANG_MAP_V6) {
+        if (item.re.test(clean)) {
+          window.MAX_UI?.addMessage?.('user', clean);
+          window.MAX_AI?.setLanguage?.(item.name, item.code);
+          window.MAX_UI?.addMessage?.('max', item.reply);
+          window.MAX_VOICE?.speak?.(item.reply, item.code);
+          return true;
+        }
+      }
+    }
+
+    // 3. Voice/Chat Wake-Up Mode Toggle
+    if (/\b(wake\s*up|wake\s*mode|hey\s*max\s*mode)\b/i.test(clean)) {
+      const off = /\b(off|stop|disable)\b/i.test(clean);
+      const on = /\b(on|start|enable|activate)\b/i.test(clean);
+      if (off || on) {
+        window.MAX_UI?.addMessage?.('user', clean);
+        const enabled = window.MAX_UI?.toggleWakeWord?.(!off);
+        const msg = enabled
+          ? `\`"MAX" Wake Mode is ON.\` Say "Hey MAX" or "Eh MAX" anytime to activate me.`
+          : `\`"MAX" Wake Mode is OFF.\``;
+        window.MAX_UI?.addMessage?.('max', msg);
+        window.MAX_VOICE?.speak?.(msg);
+        return true;
+      }
+    }
+
+    return false;
+  }
   async function handleInput(rawText, source) {
     const raw = String(rawText || '').trim();
     if (!raw) return;
 
     const sanitized = window.MAX_SHIELD?.sanitizeInput(raw) || { cleanText: raw };
-    const cleanText = sanitized.cleanText;
+    let cleanText = sanitized.cleanText;
     if (!cleanText) return;
     const lower = cleanText.toLowerCase();
+if (handlePriorityCommandsV6(cleanText)) return;
 
+  const shieldCheck = window.MAX_SHIELD?.inspectInput?.(cleanText);
+  if (shieldCheck?.blocked) {
+    window.MAX_UI?.addMessage?.('user', cleanText);
+    window.MAX_UI?.addMessage?.('alert', shieldCheck.warning);
+    window.MAX_VOICE?.speak?.(shieldCheck.warning);
+    return;
+  }
+  if (shieldCheck?.sanitizedText) {
+    cleanText = shieldCheck.sanitizedText;
+  }
+  
     // Secret config commands
     const keyMatch = cleanText.match(/^set\s+key\s+(\S+)$/i);
     if (keyMatch) { window.MAX_AI?.setApiKey(keyMatch[1]); say('API key saved safely on this device.', 'max', 'en-IN'); return; }
