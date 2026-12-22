@@ -1,16 +1,14 @@
-/* M.A.X. v6.1 — Live Voice Animation HUD + Real-Time Transcript Display + Low-Gain Mic Fix + Hybrid Whisper/WebSpeech */
+/* M.A.X. v6.2 — Zero-Lag Instant Voice Input + 3.5s Smart Auto-Send (Survives 2s Mid-Sentence Pause) */
 
 (function () {
   'use strict';
 
   const FALLBACK_PROXY = 'https://max-ai-proxy.purnasekhar948.workers.dev';
-  const CALIBRATION_MS = 320;
-  const VAD_TICK_MS = 85;
-  const REQUIRED_VOCAL_FRAMES = 2;
-  const SILENCE_HANGOVER_MS = 2700;
+  const AUTO_SEND_SILENCE_MS = 3500; // 2s pause will NEVER cut you off; auto-sends after 3.5s true silence
+  const COUNTDOWN_SHOW_MS = 1600;    // Shows countdown only after 1.6s of silence
   const NO_SPEECH_TIMEOUT_MS = 12000;
   const MAX_RECORD_MS = 60000;
-  const TOGGLE_DEBOUNCE_MS = 380;
+  const TOGGLE_DEBOUNCE_MS = 350;
 
   const isNativeAPK = Boolean(window.Capacitor?.isNativePlatform?.());
 
@@ -25,20 +23,24 @@
   let analyserNode = null;
   let vadInterval = null;
   let maxTimer = null;
-  let animFrameId = null;
+  let barAnimTimer = null;
   let hudHideTimer = null;
 
   let audioChunks = [];
   let hasSpoken = false;
   let peakRms = 0;
   let recordStartTime = 0;
+  let lastSpeechActivityTime = 0;
   let manualSendRequested = false;
   let cancelRequested = false;
   let sttAbortController = null;
 
+  // Seamless SpeechRecognition state (survives browser mid-sentence auto-restarts)
   let liveCaptionRec = null;
-  let liveFinalText = '';
-  let liveInterimText = '';
+  let committedText = '';
+  let sessionFinal = '';
+  let sessionInterim = '';
+  let lastCombinedText = '';
   let liveCaptionsBlocked = false;
 
   function getProxyBase() {
@@ -53,12 +55,14 @@
 
   function formatTimer(ms) {
     const sec = Math.max(0, Math.floor(ms / 1000));
-    const m = Math.floor(sec / 60);
-    const s = String(sec % 60).padStart(2, '0');
-    return `${m}:${s}`;
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   }
 
-  /* ---- Floating Liquid-Glass Live Voice HUD (Orb + 14 Waveform Bars + Live Transcript) ---- */
+  function getCapturedLiveText() {
+    return `${committedText} ${sessionFinal} ${sessionInterim}`.replace(/\s+/g, ' ').trim();
+  }
+
+  /* ---- Floating Liquid-Glass Voice HUD ---- */
   function ensureVoiceHud() {
     let hud = document.getElementById('max-live-voice-hud');
     if (hud) return hud;
@@ -77,22 +81,19 @@
           <span class="voice-hud-timer" id="voice-hud-timer">0:00</span>
         </div>
         <div class="voice-hud-bars" id="voice-hud-bars" aria-hidden="true">
-          ${Array.from({ length: 14 }, () => '<span class="voice-bar"></span>').join('')}
+          ${Array.from({ length: 12 }, () => '<span class="voice-bar"></span>').join('')}
         </div>
-        <div class="voice-hud-transcript" id="voice-hud-transcript">Speak now — your words will appear here...</div>
+        <div class="voice-hud-transcript" id="voice-hud-transcript">Speak freely — auto-sends when you finish...</div>
       </div>
       <div class="voice-hud-actions">
-        <button type="button" id="voice-hud-send" class="voice-hud-btn voice-hud-send" title="Send voice now">✓</button>
+        <button type="button" id="voice-hud-send" class="voice-hud-btn voice-hud-send" title="Send immediately (optional)">✓</button>
         <button type="button" id="voice-hud-cancel" class="voice-hud-btn voice-hud-cancel" title="Cancel">✕</button>
       </div>
     `;
 
     const composerWrap = document.querySelector('.composer-wrap');
-    if (composerWrap) {
-      composerWrap.prepend(hud);
-    } else {
-      document.body.appendChild(hud);
-    }
+    if (composerWrap) composerWrap.prepend(hud);
+    else document.body.appendChild(hud);
 
     hud.querySelector('#voice-hud-send')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -143,70 +144,49 @@
     }
   }
 
-  /* ---- 60fps Audio-Reactive Waveform + Pulsing Voice Orb ---- */
+  /* ---- Zero-Lag GPU Transform Waveform (20fps, Zero DOM Layout Reflow) ---- */
   function startWaveformAnimation() {
     const bars = Array.from(document.querySelectorAll('#voice-hud-bars .voice-bar'));
-    const orb = document.getElementById('voice-hud-orb');
     const timerEl = document.getElementById('voice-hud-timer');
     const freqData = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
 
-    const draw = () => {
+    stopWaveformAnimation();
+    barAnimTimer = setInterval(() => {
       if (!active) return;
-
       if (timerEl) timerEl.textContent = formatTimer(Date.now() - recordStartTime);
 
-      let avgLevel = 0;
       if (analyserNode && freqData) {
         analyserNode.getByteFrequencyData(freqData);
         const step = Math.max(1, Math.floor(freqData.length / (bars.length * 2)));
         for (let i = 0; i < bars.length; i += 1) {
           const val = freqData[(i + 1) * step] || 0;
-          avgLevel += val;
-          const pct = Math.max(14, Math.min(100, Math.round((val / 210) * 100)));
-          bars[i].style.height = `${pct}%`;
+          const scaleY = Math.max(0.18, Math.min(1, val / 195));
+          bars[i].style.transform = `scaleY(${scaleY.toFixed(2)})`;
         }
-        avgLevel = avgLevel / (bars.length * 255);
       } else {
-        const t = Date.now() / 160;
-        bars.forEach((b, i) => {
-          const pct = Math.round(28 + Math.abs(Math.sin(t + i * 0.6)) * 55);
-          b.style.height = `${pct}%`;
-        });
-        avgLevel = 0.25;
+        const t = Date.now() / 180;
+        for (let i = 0; i < bars.length; i += 1) {
+          const scaleY = 0.25 + Math.abs(Math.sin(t + i * 0.65)) * 0.65;
+          bars[i].style.transform = `scaleY(${scaleY.toFixed(2)})`;
+        }
       }
-
-      if (orb) {
-        const scale = 1 + Math.min(0.22, avgLevel * 0.45);
-        orb.style.transform = `scale(${scale.toFixed(3)})`;
-      }
-
-      animFrameId = requestAnimationFrame(draw);
-    };
-
-    if (animFrameId) cancelAnimationFrame(animFrameId);
-    animFrameId = requestAnimationFrame(draw);
+    }, 55);
   }
 
   function stopWaveformAnimation() {
-    if (animFrameId) {
-      cancelAnimationFrame(animFrameId);
-      animFrameId = null;
+    if (barAnimTimer) {
+      clearInterval(barAnimTimer);
+      barAnimTimer = null;
     }
-    const orb = document.getElementById('voice-hud-orb');
-    if (orb) orb.style.transform = 'scale(1)';
     document.querySelectorAll('#voice-hud-bars .voice-bar').forEach((b) => {
-      b.style.height = '18%';
+      b.style.transform = 'scaleY(0.2)';
     });
   }
 
-  /* ---- Parallel Live Captioner (Streams Words On Screen While Recording) ---- */
-  function startParallelLiveCaptions() {
-    liveFinalText = '';
-    liveInterimText = '';
-    liveCaptionsBlocked = false;
-
+  /* ---- Self-Healing Live SpeechRecognition (Zero-Delay Transcript + Survives Pauses) ---- */
+  function startLiveSpeechSession() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
+    if (!SpeechRec || !active) {
       liveCaptionsBlocked = true;
       return;
     }
@@ -217,36 +197,60 @@
       rec.lang = currentLang === 'tenglish' ? 'en-IN' : currentLang;
       rec.continuous = true;
       rec.interimResults = true;
+      sessionFinal = '';
+      sessionInterim = '';
 
       rec.onresult = (event) => {
         if (!active) return;
-        let interim = '';
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        let fin = '';
+        let intr = '';
+        for (let i = 0; i < event.results.length; i += 1) {
           const piece = String(event.results[i][0]?.transcript || '');
-          if (event.results[i].isFinal) {
-            liveFinalText = `${liveFinalText} ${piece}`.trim();
-          } else {
-            interim += piece;
-          }
+          if (event.results[i].isFinal) fin += ` ${piece}`;
+          else intr += ` ${piece}`;
         }
-        liveInterimText = interim.trim();
-        const combined = `${liveFinalText} ${liveInterimText}`.trim();
-        if (combined) {
+        sessionFinal = fin.trim();
+        sessionInterim = intr.trim();
+
+        const combined = getCapturedLiveText();
+        if (combined && combined !== lastCombinedText) {
+          lastCombinedText = combined;
           hasSpoken = true;
+          lastSpeechActivityTime = Date.now();
           updateLiveTranscriptUI(combined, true);
+          const st = document.getElementById('voice-hud-status');
+          if (st) st.textContent = 'HEARING YOU...';
+          setStatusText('HEARING YOU...');
         }
       };
 
       rec.onerror = (err) => {
-        // Brave disables Web Speech API with 'network' / 'service-not-allowed' — Whisper still works cleanly
-        if (err?.error === 'network' || err?.error === 'service-not-allowed') {
+        const code = err?.error || '';
+        if (code === 'network' || code === 'service-not-allowed' || code === 'not-allowed') {
           liveCaptionsBlocked = true;
         }
         liveCaptionRec = null;
       };
 
       rec.onend = () => {
+        // Save whatever was recognized in this segment before Chrome ended it
+        const segment = `${sessionFinal} ${sessionInterim}`.trim();
+        if (segment) {
+          committedText = `${committedText} ${segment}`.replace(/\s+/g, ' ').trim();
+        }
+        sessionFinal = '';
+        sessionInterim = '';
         liveCaptionRec = null;
+
+        // If user is still in the 3.5s pause window, immediately keep listening!
+        if (active && !cancelRequested && !manualSendRequested && !liveCaptionsBlocked) {
+          const silentMs = Date.now() - lastSpeechActivityTime;
+          if (!hasSpoken || silentMs < AUTO_SEND_SILENCE_MS - 300) {
+            setTimeout(() => {
+              if (active && !liveCaptionRec && !liveCaptionsBlocked) startLiveSpeechSession();
+            }, 120);
+          }
+        }
       };
 
       rec.start();
@@ -256,8 +260,14 @@
     }
   }
 
-  function stopParallelLiveCaptions() {
+  function stopLiveSpeechSession() {
     if (liveCaptionRec) {
+      const segment = `${sessionFinal} ${sessionInterim}`.trim();
+      if (segment) {
+        committedText = `${committedText} ${segment}`.replace(/\s+/g, ' ').trim();
+      }
+      sessionFinal = '';
+      sessionInterim = '';
       try {
         liveCaptionRec.onresult = null;
         liveCaptionRec.onerror = null;
@@ -268,12 +278,7 @@
     }
   }
 
-  function getCapturedLiveText() {
-    return `${liveFinalText} ${liveInterimText}`.replace(/\s+/g, ' ').trim();
-  }
-
-  /* ---- Guaranteed Dispatch to MAX (Works even if app.js didn't bind onCommand) ---- */
-  function emitTranscript(text, source = 'voice-hd') {
+  function emitTranscript(text, source = 'voice-fast') {
     const clean = String(text || '').trim();
     if (!clean) return;
 
@@ -284,17 +289,15 @@
       return;
     }
 
-    // Fallback: populate input box and trigger existing Send button
     if (input) {
       input.value = clean;
-      const sendBtn = document.getElementById('send-btn');
-      if (sendBtn) sendBtn.click();
+      document.getElementById('send-btn')?.click();
     }
   }
 
   function cleanupMedia() {
     stopWaveformAnimation();
-    stopParallelLiveCaptions();
+    stopLiveSpeechSession();
 
     if (vadInterval) {
       clearInterval(vadInterval);
@@ -329,13 +332,7 @@
 
   function pickMimeType() {
     if (typeof MediaRecorder === 'undefined') return '';
-    const candidates = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/mp4',
-      'audio/ogg;codecs=opus'
-    ];
-    for (const mime of candidates) {
+    for (const mime of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']) {
       try {
         if (MediaRecorder.isTypeSupported(mime)) return mime;
       } catch (_) {}
@@ -343,30 +340,22 @@
     return '';
   }
 
-  function extFromMime(mime) {
-    if (/mp4/i.test(mime)) return 'mp4';
-    if (/ogg/i.test(mime)) return 'ogg';
-    return 'webm';
-  }
-
-  async function transcribeBlob(blob, mimeType) {
+  async function transcribeWhisperFallback(blob, mimeType) {
     if (!blob || blob.size < 450) return '';
 
     setStatusText('TRANSCRIBING...');
-    showHud('TRANSCRIBING HD VOICE...', getCapturedLiveText() || 'Converting your speech to text...', 'processing');
+    showHud('CONVERTING VOICE...', 'Processing audio...', 'processing');
     window.MAX_UI?.setState?.('thinking');
 
     if (sttAbortController) {
       try { sttAbortController.abort(); } catch (_) {}
     }
     sttAbortController = new AbortController();
-    const timeoutId = setTimeout(() => sttAbortController?.abort(), 16000);
+    const timeoutId = setTimeout(() => sttAbortController?.abort(), 14000);
 
     try {
-      const ext = extFromMime(mimeType);
-      const langParam = encodeURIComponent(currentLang || 'en-IN');
-      const url = `${getProxyBase()}/stt?ext=${ext}&lang=${langParam}`;
-
+      const ext = /mp4/i.test(mimeType) ? 'mp4' : 'webm';
+      const url = `${getProxyBase()}/stt?ext=${ext}&lang=${encodeURIComponent(currentLang || 'en-IN')}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': mimeType || 'audio/webm' },
@@ -374,30 +363,22 @@
         signal: sttAbortController.signal
       });
       clearTimeout(timeoutId);
-
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        window.MAX_UI?.addAuditLog(`HD Voice STT HTTP ${res.status}: ${data.error || 'failed'}`, 'warn');
-        return '';
-      }
-      return String(data.text || '').trim();
-    } catch (err) {
+      return res.ok ? String(data.text || '').trim() : '';
+    } catch (_) {
       clearTimeout(timeoutId);
-      if (err?.name !== 'AbortError') {
-        window.MAX_UI?.addAuditLog(`Voice upload error: ${err?.message || 'network'}`, 'warn');
-      }
       return '';
     } finally {
       sttAbortController = null;
     }
   }
 
-  function finishWhisperRecording(shouldCancel, isManualSend = false) {
+  function finishRecording(shouldCancel, isManualSend = false) {
     if (!active) return;
     cancelRequested = Boolean(shouldCancel);
     manualSendRequested = Boolean(isManualSend);
 
-    stopParallelLiveCaptions();
+    stopLiveSpeechSession();
     if (vadInterval) {
       clearInterval(vadInterval);
       vadInterval = null;
@@ -413,21 +394,25 @@
         return;
       } catch (_) {}
     }
+
+    const instantText = getCapturedLiveText();
     resetToIdle(0);
+    if (!cancelRequested && instantText) {
+      emitTranscript(instantText, 'voice-fast');
+    }
   }
 
-  async function startWhisperRecording() {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      showHud('MIC UNAVAILABLE', 'Browser microphone recording is not supported here.', 'error');
-      resetToIdle(2600);
-      return;
-    }
-
+  async function startCapture() {
     cancelRequested = false;
     manualSendRequested = false;
     hasSpoken = false;
     peakRms = 0;
     audioChunks = [];
+    committedText = '';
+    sessionFinal = '';
+    sessionInterim = '';
+    lastCombinedText = '';
+    liveCaptionsBlocked = false;
 
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -440,36 +425,35 @@
         video: false
       });
     } catch (err) {
-      const msg = `Mic permission blocked (${err?.name || 'denied'}). Allow microphone in browser address bar.`;
+      const msg = `Mic permission blocked (${err?.name || 'denied'}). Allow microphone in browser.`;
       window.MAX_UI?.addAuditLog(msg, 'danger');
       showHud('MIC BLOCKED', msg, 'error');
-      resetToIdle(3200);
+      resetToIdle(3000);
       return;
     }
 
     const mimeType = pickMimeType();
-    const recorderOpts = mimeType
-      ? { mimeType, audioBitsPerSecond: 64000 }
-      : { audioBitsPerSecond: 64000 };
-
     try {
-      mediaRecorder = new MediaRecorder(mediaStream, recorderOpts);
+      mediaRecorder = new MediaRecorder(
+        mediaStream,
+        mimeType ? { mimeType, audioBitsPerSecond: 48000 } : { audioBitsPerSecond: 48000 }
+      );
     } catch (_) {
       mediaRecorder = new MediaRecorder(mediaStream);
     }
 
     active = true;
     recordStartTime = Date.now();
+    lastSpeechActivityTime = recordStartTime;
     window.MAX_UI?.setState?.('listening');
     setStatusText('LISTENING...');
-    showHud('LISTENING...', 'Speak now — watching your voice live...', 'listening');
+    showHud('LISTENING...', 'Speak freely — auto-sends automatically when you finish...', 'listening');
 
-    // Start parallel browser live captions (streams real-time words on Chrome/Edge/APK)
-    startParallelLiveCaptions();
+    // Start instant live SpeechRecognition immediately
+    startLiveSpeechSession();
 
-    let lastSoundTime = recordStartTime;
     let ambientSamples = [];
-    let noiseFloor = 0.008;
+    let noiseFloor = 0.014;
     let consecutiveVocalFrames = 0;
 
     try {
@@ -478,78 +462,84 @@
       if (audioCtx.state === 'suspended') await audioCtx.resume();
 
       const source = audioCtx.createMediaStreamSource(mediaStream);
-      const highpass = audioCtx.createBiquadFilter();
-      highpass.type = 'highpass';
-      highpass.frequency.value = 220;
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 260;
 
-      const lowpass = audioCtx.createBiquadFilter();
-      lowpass.type = 'lowpass';
-      lowpass.frequency.value = 3600;
+      const lp = audioCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3400;
 
       analyserNode = audioCtx.createAnalyser();
-      analyserNode.fftSize = 1024;
-      analyserNode.smoothingTimeConstant = 0.25;
+      analyserNode.fftSize = 512;
+      analyserNode.smoothingTimeConstant = 0.3;
 
-      source.connect(highpass);
-      highpass.connect(lowpass);
-      lowpass.connect(analyserNode);
+      source.connect(hp);
+      hp.connect(lp);
+      lp.connect(analyserNode);
 
       const pcmBuf = new Float32Array(analyserNode.fftSize);
 
       vadInterval = setInterval(() => {
-        if (!active || !analyserNode) return;
+        if (!active) return;
         const now = Date.now();
-        analyserNode.getFloatTimeDomainData(pcmBuf);
 
-        let sumSq = 0;
-        for (let i = 0; i < pcmBuf.length; i += 1) {
-          sumSq += pcmBuf[i] * pcmBuf[i];
-        }
-        const rms = Math.sqrt(sumSq / pcmBuf.length);
-        if (rms > peakRms) peakRms = rms;
+        if (analyserNode) {
+          analyserNode.getFloatTimeDomainData(pcmBuf);
+          let sumSq = 0;
+          for (let i = 0; i < pcmBuf.length; i += 1) sumSq += pcmBuf[i] * pcmBuf[i];
+          const rms = Math.sqrt(sumSq / pcmBuf.length);
+          if (rms > peakRms) peakRms = rms;
 
-        // Phase 1: Quick room ambient calibration (320ms)
-        if (now - recordStartTime < CALIBRATION_MS) {
-          ambientSamples.push(rms);
-          const avg = ambientSamples.reduce((a, b) => a + b, 0) / ambientSamples.length;
-          noiseFloor = Math.max(0.005, Math.min(0.045, avg * 1.9 + 0.004));
-          return;
-        }
-
-        // Phase 2: Sensitive human-band vocal detection
-        if (rms > noiseFloor) {
-          consecutiveVocalFrames += 1;
-          lastSoundTime = now;
-          if (!hasSpoken && consecutiveVocalFrames >= REQUIRED_VOCAL_FRAMES) {
-            hasSpoken = true;
-            setStatusText('HEARING YOU...');
-            const st = document.getElementById('voice-hud-status');
-            if (st) st.textContent = 'HEARING YOU · TAP ✓ TO SEND';
-            if (!getCapturedLiveText() && liveCaptionsBlocked) {
-              updateLiveTranscriptUI('Voice detected — capturing HD audio (live preview blocked by Brave, tap ✓ or pause to send)...', false);
-            }
+          if (now - recordStartTime < 350) {
+            ambientSamples.push(rms);
+            const avg = ambientSamples.reduce((a, b) => a + b, 0) / ambientSamples.length;
+            noiseFloor = Math.max(0.012, Math.min(0.06, avg * 2.3 + 0.008));
+            return;
           }
-        } else {
-          consecutiveVocalFrames = 0;
+
+          // When live captions work (Chrome/Edge), only count strong speech as activity so fan noise never blocks auto-send
+          const vocalThreshold = liveCaptionsBlocked ? noiseFloor : Math.max(0.025, noiseFloor * 1.45);
+          if (rms > vocalThreshold) {
+            consecutiveVocalFrames += 1;
+            if (consecutiveVocalFrames >= 2) {
+              lastSpeechActivityTime = now;
+              if (!hasSpoken && liveCaptionsBlocked) {
+                hasSpoken = true;
+                setStatusText('HEARING YOU...');
+                const st = document.getElementById('voice-hud-status');
+                if (st) st.textContent = 'HEARING YOU...';
+                updateLiveTranscriptUI('Listening to your voice... auto-sends when you finish.', false);
+              }
+            }
+          } else {
+            consecutiveVocalFrames = 0;
+          }
         }
 
-        // Phase 3: 2.7s silence hangover or 12s no-speech timeout
-        if (hasSpoken && now - lastSoundTime > SILENCE_HANGOVER_MS) {
-          finishWhisperRecording(false, false);
-        } else if (!hasSpoken && now - recordStartTime > NO_SPEECH_TIMEOUT_MS) {
-          showHud('NO VOICE HEARD', 'Check your laptop mic volume or speak closer, then tap mic again.', 'error');
-          window.MAX_UI?.addAuditLog('No voice detected in 12s — check active microphone.', 'warn');
-          finishWhisperRecording(true, false);
+        const silentMs = now - lastSpeechActivityTime;
+
+        if (hasSpoken) {
+          if (silentMs >= AUTO_SEND_SILENCE_MS) {
+            finishRecording(false, false);
+            return;
+          }
+          if (silentMs >= COUNTDOWN_SHOW_MS) {
+            const leftSec = Math.max(1, Math.ceil((AUTO_SEND_SILENCE_MS - silentMs) / 1000));
+            const st = document.getElementById('voice-hud-status');
+            if (st) st.textContent = `WAITING FOR YOU · AUTO-SEND IN ${leftSec}s`;
+          }
+        } else if (now - recordStartTime > NO_SPEECH_TIMEOUT_MS) {
+          showHud('NO VOICE HEARD', 'Tap mic again and speak clearly.', 'error');
+          finishRecording(true, false);
         }
-      }, VAD_TICK_MS);
-    } catch (_) {
-      hasSpoken = true;
-    }
+      }, 110);
+    } catch (_) {}
 
     startWaveformAnimation();
 
     maxTimer = setTimeout(() => {
-      if (active) finishWhisperRecording(false, true);
+      if (active) finishRecording(false, true);
     }, MAX_RECORD_MS);
 
     mediaRecorder.ondataavailable = (e) => {
@@ -559,48 +549,50 @@
     mediaRecorder.onstop = async () => {
       const capturedChunks = audioChunks.slice();
       const wasCancelled = cancelRequested;
-      const liveTextFallback = getCapturedLiveText();
-      const elapsedMs = Date.now() - recordStartTime;
+      const instantLiveText = getCapturedLiveText();
       const usedMime = mediaRecorder?.mimeType || mimeType || 'audio/webm';
-      const hadAnyVoice = hasSpoken || manualSendRequested || peakRms > 0.003 || Boolean(liveTextFallback) || elapsedMs > 1200;
 
       cleanupMedia();
 
       if (wasCancelled) {
         const input = document.getElementById('manual-input');
-        if (input && input.value === liveTextFallback) input.value = '';
-        resetToIdle(peakRms === 0 ? 2200 : 0);
+        if (input && input.value === instantLiveText) input.value = '';
+        resetToIdle(0);
         return;
       }
 
-      if (!hadAnyVoice || !capturedChunks.length) {
-        showHud('TOO QUIET', 'Could not hear your voice — tap mic and speak closer.', 'error');
-        resetToIdle(2400);
+      // FAST PATH (0ms): Chrome/Edge/APK already gave us live text — respond IMMEDIATELY without Whisper lag!
+      if (instantLiveText) {
+        showHud('SENDING ✓', instantLiveText, 'listening');
+        resetToIdle(350);
+        emitTranscript(instantLiveText, 'voice-fast');
+        return;
+      }
+
+      // FALLBACK PATH (Brave / browsers without Web Speech): transcribe audio blob via Whisper /stt
+      if (!capturedChunks.length || (peakRms < 0.004 && !manualSendRequested)) {
+        showHud('TOO QUIET', 'Could not hear voice — tap mic and speak closer.', 'error');
+        resetToIdle(2000);
         return;
       }
 
       const blob = new Blob(capturedChunks, { type: usedMime });
-      const whisperText = await transcribeBlob(blob, usedMime);
-      const finalTranscript = whisperText || liveTextFallback;
+      const whisperText = await transcribeWhisperFallback(blob, usedMime);
 
-      if (finalTranscript) {
-        showHud('HEARD YOU ✓', finalTranscript, 'listening');
-        updateLiveTranscriptUI(finalTranscript, true);
-        resetToIdle(700);
-        emitTranscript(finalTranscript, whisperText ? 'voice-hd' : 'voice-live');
+      if (whisperText) {
+        showHud('HEARD YOU ✓', whisperText, 'listening');
+        resetToIdle(450);
+        emitTranscript(whisperText, 'voice-whisper');
       } else {
-        const errMsg = 'Could not transcribe audio (check internet or disable Brave Shields for this site).';
-        window.MAX_UI?.addAuditLog(errMsg, 'warn');
-        showHud('TRANSCRIPTION FAILED', errMsg, 'error');
-        resetToIdle(3200);
+        showHud('TRY AGAIN', 'Could not understand audio — please speak clearly.', 'error');
+        resetToIdle(2400);
       }
     };
 
     try {
-      mediaRecorder.start(250);
-    } catch (err) {
-      showHud('MIC ERROR', `Could not start recorder: ${err?.message || 'unknown'}`, 'error');
-      resetToIdle(2600);
+      mediaRecorder.start(300);
+    } catch (_) {
+      // Even if MediaRecorder fails, keep live SpeechRecognition active
     }
   }
 
@@ -613,8 +605,7 @@
       active = true;
       recordStartTime = Date.now();
       window.MAX_UI?.setState?.('listening');
-      setStatusText('LISTENING (APK)...');
-      showHud('LISTENING (APK)...', 'Speak now...', 'listening');
+      showHud('LISTENING (APK)...', 'Speak freely...', 'listening');
       startWaveformAnimation();
       try {
         const nativeText = await window.MaxDeviceBridge.startVoiceInput(currentLang);
@@ -626,12 +617,12 @@
       }
     }
 
-    await startWhisperRecording();
+    await startCapture();
   }
 
   function stop() {
     if (!active) return;
-    finishWhisperRecording(false, true);
+    finishRecording(false, true);
   }
 
   function cancel() {
@@ -639,23 +630,16 @@
     if (sttAbortController) {
       try { sttAbortController.abort(); } catch (_) {}
     }
-    if (active) {
-      finishWhisperRecording(true, false);
-    } else {
-      resetToIdle(0);
-    }
+    if (active) finishRecording(true, false);
+    else resetToIdle(0);
   }
 
   function toggle() {
     const now = Date.now();
     if (now - lastToggleTs < TOGGLE_DEBOUNCE_MS) return;
     lastToggleTs = now;
-
-    if (active) {
-      stop();
-    } else {
-      start();
-    }
+    if (active) stop();
+    else start();
   }
 
   function setLang(code) {
@@ -666,7 +650,6 @@
     if (typeof cb === 'function') commandHandler = cb;
   }
 
-  // Self-wire Mic & Stop buttons safely (debounce prevents double-toggle with app.js)
   document.addEventListener('DOMContentLoaded', () => {
     ensureVoiceHud();
     document.getElementById('mic-btn')?.addEventListener('click', () => toggle());
