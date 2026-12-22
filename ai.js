@@ -271,7 +271,7 @@
     try {
       const res = await fetch(GLOBAL_PROXY_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'text/plain' },
         signal: controller.signal,
         body: JSON.stringify({ messages })
       });
