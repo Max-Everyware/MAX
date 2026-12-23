@@ -202,3 +202,81 @@ html, body {
     -webkit-backdrop-filter: blur(5px) !important;
   }
 }
+/* =========================================================
+   M.A.X. v9.7 — MOBILE 2-ROW TOP BAR + SOLID GLASS SIDEBAR
+   ========================================================= */
+@media (max-width: 820px) {
+  /* 1. Top Bar: Wrap cleanly into 2 compact rows — ZERO sliding needed */
+  header,
+  .topbar,
+  .top-bar,
+  .main-header {
+    flex-wrap: wrap !important;
+    overflow-x: visible !important;
+    justify-content: flex-start !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding: 8px !important;
+    border-radius: 18px !important;
+    height: auto !important;
+  }
+
+  header button,
+  header select,
+  .topbar button,
+  .topbar select,
+  .top-bar button,
+  .top-bar select,
+  .main-header button,
+  .main-header select,
+  header .pill,
+  .topbar .pill {
+    font-size: 11.5px !important;
+    padding: 4px 8px !important;
+    min-height: 28px !important;
+    line-height: 1.2 !important;
+  }
+
+  /* 2. Side Panel: Solid Frosted Glass Drawer — ZERO background text merging */
+  aside,
+  #sidebar,
+  .sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    bottom: 0 !important;
+    width: min(82vw, 290px) !important;
+    height: 100dvh !important;
+    z-index: 2500 !important;
+    padding: 14px 12px !important;
+    box-sizing: border-box !important;
+    overflow-y: auto !important;
+    background: rgba(235, 248, 255, 0.95) !important;
+    backdrop-filter: blur(20px) saturate(150%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(150%) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.75) !important;
+    box-shadow: none !important;
+  }
+
+  /* Dark / Night Theme Solid Frosted Sidebar */
+  body.theme-dark aside,
+  body.theme-dark #sidebar,
+  body.theme-dark .sidebar {
+    background: rgba(6, 18, 36, 0.95) !important;
+    border-right: 1px solid rgba(110, 215, 255, 0.28) !important;
+  }
+
+  /* Dim the chat screen behind the sidebar ONLY when sidebar is open */
+  aside.open, aside.active, aside.show,
+  #sidebar.open, #sidebar.active, #sidebar.show,
+  .sidebar.open, .sidebar.active, .sidebar.show,
+  body.sidebar-open aside,
+  body.sidebar-open #sidebar,
+  body.sidebar-open .sidebar,
+  #app-shell.sidebar-open aside,
+  #app-shell.sidebar-open #sidebar,
+  #app-shell.sidebar-open .sidebar {
+    transform: translateX(0) !important;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.65), 0 0 0 100vmax rgba(2, 10, 22, 0.55) !important;
+  }
+}
